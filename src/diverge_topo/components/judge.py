@@ -1,0 +1,418 @@
+"""步骤 3a：无历史三盲对称核验。
+
+同一端点仍做两次换序。两个代表落在不同端点时，四次交叉盲判一次并发。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+
+from diverge_topo.config import JudgeConfigModel
+from diverge_topo.domain.models import CallRole, DivergenceCrux, JudgeVerdict, OpinionGroup, Trajectory
+from diverge_topo.llm.structured_parser import extract_choice, extract_rationale
+from diverge_topo.prompting import PromptStore
+
+from diverge_topo.components.divergence import strip_boxed
+
+
+@dataclass(frozen=True)
+class JudgeView:
+    question: str
+    consensus_prefix: tuple[str, ...]
+    option_a: str
+    option_b: str
+    group_size_a: int | None = None
+    group_size_b: int | None = None
+    answer_a: str | None = None
+    answer_b: str | None = None
+
+
+class BlindContextError(AssertionError):
+    pass
+
+
+def assert_blind_view(view: JudgeView) -> None:
+    if view.group_size_a is not None or view.group_size_b is not None:
+        raise BlindContextError("group size leaked into a blind judge view")
+    if view.answer_a or view.answer_b:
+        raise BlindContextError("final answer leaked into a blind judge view")
+    blob = "\n".join((*view.consensus_prefix, view.option_a, view.option_b))
+    if r"\boxed" in blob or "agent_id" in blob.lower():
+        raise BlindContextError("blind judge context contains boxed answers or agent ids")
+
+
+def assert_rendered_blind(text: str) -> None:
+    lowered = text.lower()
+    if "group size" in lowered or "supporters" in lowered or "agent_id" in lowered:
+        raise BlindContextError("rendered judge prompt exposes group size or agent id")
+    if r"\boxed" in text:
+        raise BlindContextError("rendered judge prompt contains a boxed answer")
+
+
+def combine_choices(forward: str, reverse: str) -> str:
+    if forward == "A" and reverse == "B":
+        return "U_WINS"
+    if forward == "B" and reverse == "A":
+        return "V_WINS"
+    return "TIE"
+
+
+def original_diverge_step(trajectory: Trajectory | None, step_idx: int, fallback: str) -> str:
+    """代表轨迹上该步号的原文。没有步骤或步号对不上时退回主张。"""
+    steps = () if trajectory is None else trajectory.steps
+    if not steps:
+        return fallback
+    for step in steps:
+        if step.step_idx == step_idx:
+            return step.content
+    return fallback
+
+
+def score_cross_ballots(
+    u_forward: str,
+    u_reverse: str,
+    v_forward: str,
+    v_reverse: str,
+) -> tuple[int, int, str]:
+    """每位代表先合成一票，再给自己 +1 或给对方 +2。分差至少为 2 才分胜负。"""
+    score_u = 0
+    score_v = 0
+    if u_forward == "A" and u_reverse == "B":
+        score_u += 1
+    elif u_forward == "B" and u_reverse == "A":
+        score_v += 2
+    if v_forward == "A" and v_reverse == "B":
+        score_v += 1
+    elif v_forward == "B" and v_reverse == "A":
+        score_u += 2
+    if score_u - score_v >= 2:
+        outcome = "U_WINS"
+    elif score_v - score_u >= 2:
+        outcome = "V_WINS"
+    else:
+        outcome = "TIE"
+    return score_u, score_v, outcome
+
+
+def _endpoint_count(llm) -> int:
+    endpoints = getattr(llm, "endpoints", None)
+    if not endpoints:
+        return 1
+    size = len(endpoints)
+    return size if size >= 2 else 1
+
+
+def _representative_id(group: OpinionGroup) -> int | None:
+    agent_id = getattr(group, "representative_id", None)
+    if agent_id is None:
+        return None
+    return int(agent_id)
+
+
+def _shared_representative_id(group_u: OpinionGroup, group_v: OpinionGroup) -> int | None:
+    left = _representative_id(group_u)
+    if left is not None:
+        return left
+    return _representative_id(group_v)
+
+
+def _same_endpoint(llm, group_u: OpinionGroup, group_v: OpinionGroup) -> bool:
+    left = _representative_id(group_u)
+    right = _representative_id(group_v)
+    if left is None or right is None:
+        return True
+    count = _endpoint_count(llm)
+    return left % count == right % count
+
+
+def _swap_view(view: JudgeView) -> JudgeView:
+    return JudgeView(
+        question=view.question,
+        consensus_prefix=view.consensus_prefix,
+        option_a=view.option_b,
+        option_b=view.option_a,
+        group_size_a=view.group_size_b,
+        group_size_b=view.group_size_a,
+        answer_a=view.answer_b,
+        answer_b=view.answer_a,
+    )
+
+
+def _cross_rationale(
+    outcome: str,
+    u_forward: str,
+    u_reverse: str,
+    v_forward: str,
+    v_reverse: str,
+    u_forward_reason: str,
+    u_reverse_reason: str,
+    v_forward_reason: str,
+    v_reverse_reason: str,
+) -> str:
+    if outcome == "U_WINS":
+        if v_forward == "B" and v_reverse == "A":
+            return v_forward_reason or v_reverse_reason or u_forward_reason or u_reverse_reason
+        return u_forward_reason or u_reverse_reason or v_forward_reason or v_reverse_reason
+    if outcome == "V_WINS":
+        if u_forward == "B" and u_reverse == "A":
+            return u_forward_reason or u_reverse_reason or v_forward_reason or v_reverse_reason
+        return v_forward_reason or v_reverse_reason or u_forward_reason or u_reverse_reason
+    return (
+        u_forward_reason
+        or v_forward_reason
+        or u_reverse_reason
+        or v_reverse_reason
+        or "position bias or indistinguishable"
+    )
+
+
+class AnonymousStepJudge:
+    def __init__(self, llm, prompts: PromptStore, config: JudgeConfigModel, *, temperature: float, max_tokens: int) -> None:
+        self.llm = llm
+        self.prompts = prompts
+        self.config = config
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+
+    def build_view(
+        self,
+        question: str,
+        crux: DivergenceCrux,
+        group_u: OpinionGroup,
+        group_v: OpinionGroup,
+        *,
+        option_u: str | None = None,
+        option_v: str | None = None,
+    ) -> JudgeView:
+        prefix = tuple(strip_boxed(step) for step in crux.consensus_prefix)
+        left = strip_boxed(option_u if option_u is not None else crux.step_u_crux)
+        right = strip_boxed(option_v if option_v is not None else crux.step_v_crux)
+        if not self.config.blind_final_answer:
+            left = option_u if option_u is not None else crux.step_u_crux
+            right = option_v if option_v is not None else crux.step_v_crux
+        size_u = None if self.config.blind_group_size else len(group_u.member_ids)
+        size_v = None if self.config.blind_group_size else len(group_v.member_ids)
+        answer_u = None if self.config.blind_final_answer else group_u.canonical_answer
+        answer_v = None if self.config.blind_final_answer else group_v.canonical_answer
+        view = JudgeView(
+            question=question,
+            consensus_prefix=prefix,
+            option_a=left or "(empty step)",
+            option_b=right or "(empty step)",
+            group_size_a=size_u,
+            group_size_b=size_v,
+            answer_a=answer_u,
+            answer_b=answer_v,
+        )
+        if self.config.blind_group_size and self.config.blind_final_answer:
+            assert_blind_view(view)
+        return view
+
+    def render(self, view: JudgeView) -> str:
+        text = self.prompts.render(
+            "anonymous_judge.j2",
+            question=view.question,
+            consensus_prefix=list(view.consensus_prefix),
+            option_a=view.option_a,
+            option_b=view.option_b,
+            group_size_a=view.group_size_a,
+            group_size_b=view.group_size_b,
+            answer_a=view.answer_a,
+            answer_b=view.answer_b,
+            show_group_size=view.group_size_a is not None,
+            show_answer=view.answer_a is not None,
+        )
+        if (
+            self.config.stateless_context
+            and self.config.blind_group_size
+            and self.config.blind_final_answer
+        ):
+            assert_rendered_blind(text)
+        return text
+
+    def _oriented_views(
+        self,
+        question: str,
+        crux: DivergenceCrux,
+        group_a: OpinionGroup,
+        group_b: OpinionGroup,
+        step_a: str,
+        step_b: str,
+    ) -> tuple[JudgeView, JudgeView]:
+        forward = self.build_view(
+            question,
+            crux,
+            group_a,
+            group_b,
+            option_u=step_a,
+            option_v=step_b,
+        )
+        reverse = _swap_view(forward)
+        if self.config.blind_group_size and self.config.blind_final_answer:
+            assert_blind_view(reverse)
+        return forward, reverse
+
+    async def evaluate(
+        self,
+        question: str,
+        crux: DivergenceCrux,
+        group_u: OpinionGroup,
+        group_v: OpinionGroup,
+        *,
+        history: str = "",
+        raw_step_u: str | None = None,
+        raw_step_v: str | None = None,
+    ) -> JudgeVerdict:
+        """比较两组代表的分叉步。
+
+        未传入原始步时沿用 crux 主张。symmetric_swap 关闭时只调用一次。
+        两个代表映射到同一端点时两次换序；不同端点时四次并发交叉盲判。
+        """
+        step_u = crux.step_u_crux if raw_step_u is None else raw_step_u
+        step_v = crux.step_v_crux if raw_step_v is None else raw_step_v
+        if not self.config.symmetric_swap:
+            return await self._evaluate_single(question, crux, group_u, group_v, step_u, step_v, history)
+        if _same_endpoint(self.llm, group_u, group_v):
+            return await self._evaluate_swap(question, crux, group_u, group_v, step_u, step_v, history)
+        return await self._evaluate_cross(question, crux, group_u, group_v, step_u, step_v, history)
+
+    async def _evaluate_single(
+        self,
+        question: str,
+        crux: DivergenceCrux,
+        group_u: OpinionGroup,
+        group_v: OpinionGroup,
+        step_u: str,
+        step_v: str,
+        history: str,
+    ) -> JudgeVerdict:
+        forward_view = self.build_view(
+            question,
+            crux,
+            group_u,
+            group_v,
+            option_u=step_u,
+            option_v=step_v,
+        )
+        forward_choice, forward_reason = await self._judge_once(
+            forward_view,
+            history,
+            _shared_representative_id(group_u, group_v),
+        )
+        outcome = {"A": "U_WINS", "B": "V_WINS"}.get(forward_choice, "TIE")
+        winner = _winner(outcome, group_u, group_v)
+        return JudgeVerdict(outcome, winner, forward_reason, forward_choice, "SKIPPED")
+
+    async def _evaluate_swap(
+        self,
+        question: str,
+        crux: DivergenceCrux,
+        group_u: OpinionGroup,
+        group_v: OpinionGroup,
+        step_u: str,
+        step_v: str,
+        history: str,
+    ) -> JudgeVerdict:
+        forward_view, reverse_view = self._oriented_views(
+            question, crux, group_u, group_v, step_u, step_v
+        )
+        agent_id = _shared_representative_id(group_u, group_v)
+        (forward_choice, forward_reason), (reverse_choice, reverse_reason) = await asyncio.gather(
+            self._judge_once(forward_view, history, agent_id),
+            self._judge_once(reverse_view, history, agent_id),
+        )
+        outcome = combine_choices(forward_choice, reverse_choice)
+        rationale = forward_reason if outcome == "U_WINS" else reverse_reason or forward_reason
+        if outcome == "TIE":
+            rationale = forward_reason or reverse_reason or "position bias or indistinguishable"
+        return JudgeVerdict(
+            outcome,
+            _winner(outcome, group_u, group_v),
+            rationale,
+            forward_choice,
+            reverse_choice,
+        )
+
+    async def _evaluate_cross(
+        self,
+        question: str,
+        crux: DivergenceCrux,
+        group_u: OpinionGroup,
+        group_v: OpinionGroup,
+        step_u: str,
+        step_v: str,
+        history: str,
+    ) -> JudgeVerdict:
+        u_forward_view, u_reverse_view = self._oriented_views(
+            question, crux, group_u, group_v, step_u, step_v
+        )
+        v_forward_view, v_reverse_view = self._oriented_views(
+            question, crux, group_v, group_u, step_v, step_u
+        )
+        u_id = _representative_id(group_u)
+        v_id = _representative_id(group_v)
+        (
+            (u_forward, u_forward_reason),
+            (u_reverse, u_reverse_reason),
+            (v_forward, v_forward_reason),
+            (v_reverse, v_reverse_reason),
+        ) = await asyncio.gather(
+            self._judge_once(u_forward_view, history, u_id),
+            self._judge_once(u_reverse_view, history, u_id),
+            self._judge_once(v_forward_view, history, v_id),
+            self._judge_once(v_reverse_view, history, v_id),
+        )
+        score_u, score_v, outcome = score_cross_ballots(u_forward, u_reverse, v_forward, v_reverse)
+        rationale = _cross_rationale(
+            outcome,
+            u_forward,
+            u_reverse,
+            v_forward,
+            v_reverse,
+            u_forward_reason,
+            u_reverse_reason,
+            v_forward_reason,
+            v_reverse_reason,
+        )
+        return JudgeVerdict(
+            outcome,
+            _winner(outcome, group_u, group_v),
+            rationale,
+            u_forward,
+            u_reverse,
+            u_forward_choice=u_forward,
+            u_reverse_choice=u_reverse,
+            v_forward_choice=v_forward,
+            v_reverse_choice=v_reverse,
+            score_u=score_u,
+            score_v=score_v,
+        )
+
+    async def _judge_once(self, view: JudgeView, history: str, agent_id: int | None) -> tuple[str, str]:
+        rendered = self.render(view)
+        messages: list[dict[str, str]] = []
+        if history and not self.config.stateless_context:
+            messages.append({"role": "user", "content": history})
+            messages.append({"role": "assistant", "content": "History noted."})
+        messages.append({"role": "user", "content": rendered})
+        response = await self.llm.complete(
+            messages,
+            temperature=self.temperature,
+            max_tokens=self.max_tokens,
+            logprobs=False,
+            role=CallRole.ANONYMOUS_JUDGE,
+            agent_id=agent_id,
+        )
+        choice = extract_choice(response.text) or "TIE"
+        if choice not in {"A", "B", "TIE"}:
+            choice = "TIE"
+        return choice, extract_rationale(response.text)
+
+
+def _winner(outcome: str, group_u: OpinionGroup, group_v: OpinionGroup) -> int | None:
+    if outcome == "U_WINS":
+        return group_u.group_id
+    if outcome == "V_WINS":
+        return group_v.group_id
+    return None

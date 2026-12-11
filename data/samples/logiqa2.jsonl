@@ -1,0 +1,2 @@
+{"id": "logiqa-1", "question": "All roses are flowers. Some flowers fade quickly. Which conclusion must be true?\nA. All roses fade quickly.\nB. Some roses are flowers.\nC. No flowers are roses.\nD. All flowers are roses.", "answer": "B", "metadata": {"subset": "placeholder"}}
+{"id": "logiqa-2", "question": "If it rains, the ground is wet. The ground is not wet. What follows?\nA. It rained.\nB. It did not rain.\nC. The ground is wet.\nD. Roses are wet.", "answer": "B", "metadata": {"subset": "placeholder"}}

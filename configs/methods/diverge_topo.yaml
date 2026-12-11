@@ -1,0 +1,29 @@
+method_name: diverge_topo
+num_agents: 4
+max_rounds: 5
+rollout_temperature: 0.7
+locate_temperature: 0.0
+judge_temperature: 0.0
+final_readout: logprob_group
+grouping:
+  enabled: true
+  rep_selector: auto
+divergence:
+  truncate_downstream: true
+judge:
+  stateless_context: true
+  blind_group_size: true
+  blind_final_answer: true
+  symmetric_swap: true
+rollout:
+  mask_winner_suffix_and_answer: true
+  enable_contradiction_rollback: true
+graph:
+  type: complete
+  degree: 2
+drop_ratio: 0.34
+keep_min_agents: 2
+top_k_edges: 2
+similarity_threshold: 0.05
+prune_rank: 2
+variant: dropout

@@ -1,0 +1,4 @@
+name: aime_24_25
+path: data/samples/aime_24_25.jsonl
+matcher: math_sympy
+# 占位子集。全量实验请替换为 AIME 2024/2025 的 60 题 JSONL。

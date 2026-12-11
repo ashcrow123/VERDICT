@@ -1,0 +1,210 @@
+# diverge-topo
+
+[中文](README.zh-CN.md)
+
+Logic-divergence topology for multi-agent reasoning. Several agents solve the same problem. When their answers split, the system finds the first divergent step, has the representatives judge that step, and sends only the verified prefix plus that step back to the losing side. The collaboration graph is induced by the divergence, not drawn in advance.
+
+An agent is the actor. A model is that agent's endpoint. The default population is 4 agents.
+
+## Install
+
+Python 3.11 or newer.
+
+```bash
+uv sync
+```
+
+The console commands are `diverge-topo` and `diverge-topo-analyze`.
+
+## Configuration
+
+A run is four YAML files.
+
+| Piece | Default | Role |
+| --- | --- | --- |
+| Runtime | `configs/base.yaml` | Seed, concurrency, retries, caches, and the DyTopo embedding endpoint |
+| Method | `configs/methods/diverge_topo.yaml` | Agent count, round limit, judge, and readout |
+| Model | `configs/models/gpt41_mini.yaml` | One endpoint, or a list of endpoints |
+| Dataset | `configs/datasets/math500.yaml` | JSONL path and answer matcher |
+
+Put API keys in environment variables named by `api_key_env`. Do not write keys into the YAML.
+
+```bash
+export OPENAI_API_KEY=...
+export DASHSCOPE_API_KEY=...   # only DyTopo embedding calls this
+```
+
+### Heterogeneous agents
+
+`configs/models/heterogeneous_pool.yaml` lists one endpoint per block under `agents`. Agent `i` calls endpoint `i % number of endpoints`. A call with no agent id, such as divergence location, uses the first endpoint.
+
+With the current two-endpoint pool and 4 agents:
+
+| Agents | Endpoint |
+| --- | --- |
+| 0, 2 | first block |
+| 1, 3 | second block |
+
+Edit `base_url`, `model`, and `api_key_env` on each block before a real run. The checked-in pool points at a local OpenAI-compatible server and `gpt-4.1-mini`.
+
+### DyTopo embeddings
+
+Only DyTopo calls a text embedding model. `configs/base.yaml` sends those calls to Alibaba Cloud Model Studio:
+
+- model `qwen3.7-text-embedding`
+- `https://dashscope.aliyuncs.com/compatible-mode/v1`
+- key `DASHSCOPE_API_KEY`
+- 1024 dimensions, batches of 20
+
+Replace `base_url` if you use a workspace domain. Query–key edges are kept when cosine similarity is at least 0.4.
+
+## Run the main method
+
+From the repository root:
+
+```bash
+# single endpoint, the CLI default
+diverge-topo run
+
+# heterogeneous pool
+diverge-topo run --model configs/models/heterogeneous_pool.yaml
+```
+
+The other defaults are `configs/methods/diverge_topo.yaml`, `configs/datasets/math500.yaml`, and `configs/base.yaml`. Useful flags:
+
+```bash
+diverge-topo run --model configs/models/heterogeneous_pool.yaml --limit 1
+diverge-topo run --problem-id math-1 --problem-id math-2
+diverge-topo run --no-resume          # rewrite finished problems
+diverge-topo run --log-dir logs/pilot
+```
+
+`--resume` is on by default. A problem already present in the log is skipped.
+
+### Resume after an interruption
+
+If the process stops or the machine restarts, run the same command again. `--resume` is already on, so there is no extra flag.
+
+Problems in the finished JSONL are skipped. A problem that has progress but no finished result continues from the last round that was fully written. A round that was still waiting for the model, and had not been written, runs again.
+
+Failed problems are recorded in `logs/<run>.failures.jsonl`. They are not part of the finished results, and `diverge-topo analyze` does not count them as wrong answers. They are not in the completed set, so the same command runs them again.
+
+Resume has to use the same method, model, dataset filters, and seed. If the configuration changed, the run refuses to start. Point `--log-dir` somewhere else, or add `--no-resume` to redo finished problems.
+
+Do not start a second process on the same log. The second process exits.
+
+These files sit beside the log:
+
+```text
+logs/<run>.progress.jsonl
+logs/<run>.failures.jsonl
+logs/<run>.meta.json
+```
+
+The main method samples 4 agents for up to 5 rounds. Answers are grouped by canonical form. One representative is chosen inside each group. Representatives judge the raw divergent step, swapping order. Losers continue from the verified prefix. If the new trace contradicts the question or drops the answer, that trace is rolled back.
+
+`stop_reason` on each finished problem is one of:
+
+| Value | Meaning |
+| --- | --- |
+| `consensus` | Every agent shares one canonical answer |
+| `tie` | The tournament produced no winner |
+| `veto_stalemate` | Remaining pairs were already vetoed |
+| `max_rounds` | The round limit was reached |
+
+When the reason is not `consensus`, `readout.mode` records how the reported answer was chosen. `logprob_group` weights agents by `exp(avg_logprob)`.
+
+## Baselines
+
+Every baseline is a method YAML and the same `run` command. The matrix runs them as a Cartesian product.
+
+```bash
+# one baseline
+diverge-topo run \
+  --method configs/methods/mad_full.yaml \
+  --model configs/models/heterogeneous_pool.yaml \
+  --dataset configs/datasets/math500.yaml
+
+# every method currently listed in the matrix
+diverge-topo run --matrix configs/matrix.yaml
+```
+
+`--matrix` ignores `--method`, `--model`, and `--dataset`. The checked-in matrix uses `gpt41_mini` and MATH-500 only. Point `models` and `datasets` in `configs/matrix.yaml` at the pool and the benchmarks you want.
+
+| Method | Config | What it does on the benchmark |
+| --- | --- | --- |
+| CoT | `configs/methods/cot_single.yaml` | One agent, temperature 0, one round |
+| Self-Consistency | `configs/methods/self_consistency.yaml` | Four independent samples, then a majority vote |
+| MAD | `configs/methods/mad_full.yaml` | Full debate for 3 rounds, then a majority vote |
+| Sparse-MAD | `configs/methods/sparse_mad.yaml` | Debate on a ring where each agent has degree 2 |
+| ReConcile | `configs/methods/reconcile.yaml` | Debate, then a vote weighted by reported confidence |
+| Free-MAD | `configs/methods/free_mad.yaml` | Anti-conformity debate, then the trajectory score from the paper |
+| AgentDropout | `configs/methods/agent_dropout.yaml` | Drops the most redundant agents, keeping at least 2 |
+| AgentPrune | `configs/methods/agent_prune.yaml` | Keeps a low-rank subset of debate edges |
+| DyTopo | `configs/methods/dytopo.yaml` | Connects agents when a query embedding matches a key embedding |
+| diverge-topo | `configs/methods/diverge_topo.yaml` | Main method |
+
+Ablations live in `configs/methods/ablations/`. Each one is still `diverge_topo`, with one switch turned off or opened: grouping, truncation, hidden group size, hidden answers, order swap, suffix masking, or rollback. Run one by passing its YAML to `--method`.
+
+`configs/sensitivity/agents_4.yaml` is the same main method pinned at 4 agents. The method default is already 4.
+
+## Benchmarks
+
+The official releases are not in the repository. Each dataset YAML points at a few placeholder rows under `data/samples/` so the loader can be exercised. Before a paper run, set `path` to your JSONL. The filters below are applied at load time, so they take effect on the full file without another command.
+
+| Dataset | Config | Matcher | What is loaded |
+| --- | --- | --- | --- |
+| MATH-500 | `configs/datasets/math500.yaml` | SymPy | Levels 4 and 5 only |
+| AIME 2024–2025 | `configs/datasets/aime_24_25.yaml` | SymPy | Every row in the file |
+| LogiQA 2.0 | `configs/datasets/logiqa2.yaml` | multiple choice | 100 rows, seed 42 |
+| GPQA Diamond | `configs/datasets/gpqa_diamond.yaml` | multiple choice | 100 rows, seed 42 |
+
+MATH-500 reads `level` from the row, or from `metadata.level`. Integers and labels such as `"Level 4"` both count. A row with no level is dropped. `levels: [4, 5]` is the switch; change that list to keep other difficulties.
+
+LogiQA 2.0 and GPQA Diamond draw without replacement. Rows are ordered by id, shuffled with `sample_seed`, and the first `sample_size` are kept. The same seed and the same file always produce the same 100 items. If the file has fewer than 100 rows, every row is kept. The placeholder files are in that situation, so a smoke run still sees all of their items.
+
+```yaml
+levels: [4, 5]       # MATH-500
+sample_size: 100     # LogiQA 2.0 and GPQA Diamond
+sample_seed: 42
+```
+
+Each JSONL line is one object:
+
+```json
+{"id": "math-1", "question": "What is 1 + 1?", "answer": "2", "level": 4}
+```
+
+`problem_id` / `uid`, `problem` / `prompt`, and `gold` / `gold_answer` / `target` are also read. Anything else is kept as metadata. The matrix in `configs/matrix.yaml` currently lists only MATH-500. Add the other dataset YAMLs under `datasets` to run them.
+
+## Output
+
+Finished problems are appended to one JSONL file:
+
+```text
+logs/<dataset>__<model>__<method>__<ablation>.jsonl
+```
+
+The main heterogeneous run is:
+
+```text
+logs/math500__heterogeneous_pool__diverge_topo__main.jsonl
+```
+
+Each line is `{"schema_version": 1, "episode": ...}`. The episode stores the final answer, correctness, `stop_reason`, token ledger, per-round groups, edges, verdicts, and trajectories. A problem that raises is written to `logs/<run>.failures.jsonl`, not to this file, and its id is printed at the end. Unfinished rounds are in `logs/<run>.progress.jsonl`. The configuration fingerprint for the run is `logs/<run>.meta.json`.
+
+Two caches sit beside the log. `.cache/llm/` stores temperature-0 calls. `.cache/rollouts/` stores the shared first-round trajectories.
+
+Aggregate tables are a second command:
+
+```bash
+diverge-topo analyze logs/math500__heterogeneous_pool__diverge_topo__main.jsonl
+```
+
+That writes `analysis_out/summary.csv`, `summary.tex`, `pareto_points.csv`, and `ablation_bars.csv`. `diverge-topo-analyze` is the same exporter.
+
+## Tests
+
+```bash
+uv run pytest
+```

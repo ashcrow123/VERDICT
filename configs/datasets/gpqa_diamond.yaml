@@ -1,0 +1,6 @@
+name: gpqa_diamond
+path: data/samples/gpqa_diamond.jsonl
+matcher: choice
+sample_size: 100
+sample_seed: 42
+# 占位子集。全量实验请替换为 GPQA Diamond JSONL。加载时按 sample_seed 抽取 100 题。

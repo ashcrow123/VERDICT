@@ -1,0 +1,6 @@
+name: math500
+path: data/samples/math500.jsonl
+matcher: math_sympy
+levels: [4, 5]
+# 仓库内是可运行的占位子集。论文全量实验请把 path 指到官方 MATH-500 JSONL。
+# 只保留 level 4 和 5。官方字段可以是 4，也可以是 "Level 4"。

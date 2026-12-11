@@ -1,0 +1,24 @@
+base: configs/base.yaml
+limit: null
+models:
+  - configs/models/gpt41_mini.yaml
+datasets:
+  - configs/datasets/math500.yaml
+methods:
+  - configs/methods/cot_single.yaml
+  - configs/methods/self_consistency.yaml
+  - configs/methods/mad_full.yaml
+  - configs/methods/sparse_mad.yaml
+  - configs/methods/reconcile.yaml
+  - configs/methods/free_mad.yaml
+  - configs/methods/agent_dropout.yaml
+  - configs/methods/agent_prune.yaml
+  - configs/methods/dytopo.yaml
+  - configs/methods/diverge_topo.yaml
+  - configs/methods/ablations/abl_no_grouping.yaml
+  - configs/methods/ablations/abl_no_truncate.yaml
+  - configs/methods/ablations/abl_expose_group_size.yaml
+  - configs/methods/ablations/abl_expose_answer.yaml
+  - configs/methods/ablations/abl_no_symmetric.yaml
+  - configs/methods/ablations/abl_no_mask.yaml
+  - configs/methods/ablations/abl_no_rollback.yaml

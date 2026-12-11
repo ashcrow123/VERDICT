@@ -1,0 +1,12 @@
+Continue the solution from the verified prefix. Do not copy an unseen final answer.
+If the injected step forces a result that contradicts the question (non-integer counts that must be integers, negative lengths, or an equality that the question forbids), refuse it with exactly:
+[CONTRADICTION_DETECTED]: <what conflicts with the question>
+
+Question:
+{{ question }}
+
+Verified prefix for attempt {{ agent_index }}:
+{{ packet_text }}
+
+Write the remaining steps, each starting with [Step k], and put the new final answer in \boxed{}.
+If you refuse the prefix, do not emit \boxed{}.

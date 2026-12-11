@@ -1,0 +1,30 @@
+Compare two candidate next steps. You do not know who wrote them, how many solvers support them, or what final answer either side reaches.
+Use only the question, the shared prefix, and the two candidate steps.
+
+Question:
+{{ question }}
+
+Shared prefix:
+{% for step in consensus_prefix %}
+Step {{ loop.index }}: {{ step }}
+{% endfor %}
+
+Option A:
+{{ option_a }}
+
+Option B:
+{{ option_b }}
+{% if show_group_size %}
+
+Group size A: {{ group_size_a }}
+Group size B: {{ group_size_b }}
+{% endif %}
+{% if show_answer %}
+
+Candidate answer A: {{ answer_a }}
+Candidate answer B: {{ answer_b }}
+{% endif %}
+
+Choose which step is the valid continuation. If they are equivalent or you cannot tell, choose TIE.
+Return JSON only:
+{"choice": "A" | "B" | "TIE", "rationale": "one short sentence"}

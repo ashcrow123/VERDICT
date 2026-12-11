@@ -1,0 +1,10 @@
+method_name: agent_dropout
+num_agents: 4
+max_rounds: 3
+rollout_temperature: 0.7
+final_readout: majority
+graph:
+  type: complete
+drop_ratio: 0.34
+keep_min_agents: 2
+variant: dropout

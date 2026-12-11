@@ -1,0 +1,25 @@
+seed: 42
+concurrency: 8
+llm_concurrency: 16
+log_dir: logs
+prompts_dir: prompts
+request_timeout: 120
+retry:
+  max_attempts: 5
+  min_wait: 1.0
+  max_wait: 60.0
+cache:
+  enabled: true
+  directory: .cache/llm
+shared_rollout_cache:
+  enabled: true
+  directory: .cache/rollouts
+embedding:
+  # 百炼高性能文本向量，不是 flash。密钥读 DASHSCOPE_API_KEY。
+  # 若改用业务空间域名，只替换 base_url。
+  model: qwen3.7-text-embedding
+  base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+  api_key_env: DASHSCOPE_API_KEY
+  dimensions: 1024
+  batch_size: 20
+  timeout: 60

@@ -1,0 +1,8 @@
+method_name: diverge_topo
+ablation: no_symmetric
+num_agents: 4
+max_rounds: 5
+rollout_temperature: 0.7
+final_readout: logprob_group
+judge:
+  symmetric_swap: false

@@ -1,0 +1,6 @@
+name: logiqa2
+path: data/samples/logiqa2.jsonl
+matcher: choice
+sample_size: 100
+sample_seed: 42
+# 占位子集。全量实验请替换为 LogiQA 2.0 JSONL。加载时按 sample_seed 抽取 100 题。

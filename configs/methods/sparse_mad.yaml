@@ -1,0 +1,8 @@
+method_name: sparse_mad
+num_agents: 4
+max_rounds: 3
+rollout_temperature: 0.7
+final_readout: majority
+graph:
+  type: ring
+  degree: 2

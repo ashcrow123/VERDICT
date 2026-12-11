@@ -1,0 +1,5 @@
+method_name: cot_single
+num_agents: 1
+max_rounds: 1
+rollout_temperature: 0.0
+final_readout: majority

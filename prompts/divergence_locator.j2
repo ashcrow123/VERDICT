@@ -1,0 +1,22 @@
+Locate the first real divergence between two solutions of the same problem.
+Step numbers may be asynchronous: a merged step in one solution can correspond to several steps in the other.
+Ignore any text after the first divergent step. Do not treat a different wording of the same claim as a divergence.
+
+Question:
+{{ question }}
+
+Solution U:
+{{ trajectory_u }}
+
+Solution V:
+{{ trajectory_v }}
+
+Return JSON only:
+{
+  "u_diverge_step": 1,
+  "v_diverge_step": 1,
+  "consensus_summary_steps": ["shared prefix step"],
+  "u_crux_claim": "the first divergent claim of U, without the final answer",
+  "v_crux_claim": "the first divergent claim of V, without the final answer",
+  "divergence_type": "calculation_error | logic_fallacy | premise_omission | alternative_valid_path"
+}
