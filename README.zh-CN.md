@@ -154,18 +154,18 @@ diverge-topo run --matrix configs/matrix.yaml
 
 | 数据集 | 配置 | 匹配器 | 实际加载 |
 | --- | --- | --- | --- |
-| MATH-500 | `configs/datasets/math500.yaml` | SymPy | 只保留 level 4 和 5 |
+| MATH-500 | `configs/datasets/math500.yaml` | SymPy | level 4 和 5 中按种子 42 抽 100 题 |
 | AIME 2024–2025 | `configs/datasets/aime_24_25.yaml` | SymPy | 文件中的全部题目 |
 | LogiQA 2.0 | `configs/datasets/logiqa2.yaml` | 选择题 | 按种子 42 抽 100 题 |
 | GPQA Diamond | `configs/datasets/gpqa_diamond.yaml` | 选择题 | 按种子 42 抽 100 题 |
 
-MATH-500 从题目的 `level` 或 `metadata.level` 读取难度。整数 `4` 和 `"Level 4"` 都算。没有难度字段的题会被丢掉。要改难度范围，编辑配置里的 `levels: [4, 5]`。
+MATH-500 从题目的 `level` 或 `metadata.level` 读取难度。整数 `4` 和 `"Level 4"` 都算。没有难度字段的题会被丢掉。留下的 level 4 和 5 再抽到 100 题。
 
-LogiQA 2.0 和 GPQA Diamond 是无放回抽样。先按题号排序，再用 `sample_seed` 打乱，取前 `sample_size` 题。同一份文件、同一个种子，抽出的 100 题不变。文件不足 100 题时全部保留。现在的占位文件就是这种情况，所以试跑仍会看到其中的每一题。
+LogiQA 2.0、GPQA Diamond 和 MATH-500 的抽样都是无放回的。先按题号排序，再用 `sample_seed` 打乱，取前 `sample_size` 题。同一份文件、同一个种子，抽出的 100 题不变。过滤后不足 100 题时全部保留。现在的占位文件就是这种情况，所以试跑仍会看到其中每一道符合条件的题。
 
 ```yaml
-levels: [4, 5]       # MATH-500
-sample_size: 100     # LogiQA 2.0 与 GPQA Diamond
+levels: [4, 5]       # MATH-500，先过滤再抽样
+sample_size: 100
 sample_seed: 42
 ```
 

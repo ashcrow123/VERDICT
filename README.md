@@ -154,18 +154,18 @@ The official releases are not in the repository. Each dataset YAML points at a f
 
 | Dataset | Config | Matcher | What is loaded |
 | --- | --- | --- | --- |
-| MATH-500 | `configs/datasets/math500.yaml` | SymPy | Levels 4 and 5 only |
+| MATH-500 | `configs/datasets/math500.yaml` | SymPy | Levels 4 and 5, then 100 rows, seed 42 |
 | AIME 2024–2025 | `configs/datasets/aime_24_25.yaml` | SymPy | Every row in the file |
 | LogiQA 2.0 | `configs/datasets/logiqa2.yaml` | multiple choice | 100 rows, seed 42 |
 | GPQA Diamond | `configs/datasets/gpqa_diamond.yaml` | multiple choice | 100 rows, seed 42 |
 
-MATH-500 reads `level` from the row, or from `metadata.level`. Integers and labels such as `"Level 4"` both count. A row with no level is dropped. `levels: [4, 5]` is the switch; change that list to keep other difficulties.
+MATH-500 reads `level` from the row, or from `metadata.level`. Integers and labels such as `"Level 4"` both count. A row with no level is dropped. The remaining level 4 and 5 rows are then drawn down to 100.
 
-LogiQA 2.0 and GPQA Diamond draw without replacement. Rows are ordered by id, shuffled with `sample_seed`, and the first `sample_size` are kept. The same seed and the same file always produce the same 100 items. If the file has fewer than 100 rows, every row is kept. The placeholder files are in that situation, so a smoke run still sees all of their items.
+LogiQA 2.0, GPQA Diamond, and the MATH-500 draw are without replacement. Rows are ordered by id, shuffled with `sample_seed`, and the first `sample_size` are kept. The same seed and the same file always produce the same 100 items. If the filtered file has fewer than 100 rows, every remaining row is kept. The placeholder files are in that situation, so a smoke run still sees all of their eligible items.
 
 ```yaml
-levels: [4, 5]       # MATH-500
-sample_size: 100     # LogiQA 2.0 and GPQA Diamond
+levels: [4, 5]       # MATH-500, applied before the draw
+sample_size: 100
 sample_seed: 42
 ```
 

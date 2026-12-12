@@ -19,6 +19,8 @@ def test_math500_keeps_only_levels_4_and_5():
         root / "configs/datasets/math500.yaml",
     )
     assert experiment.dataset.levels == [4, 5]
+    assert experiment.dataset.sample_size == 100
+    assert experiment.dataset.sample_seed == 42
     samples = load_dataset(experiment.dataset)
     assert [sample.id for sample in samples] == ["math-1", "math-2"]
     assert {sample.metadata["level"] for sample in samples} == {4, 5}
@@ -33,6 +35,16 @@ def test_level_labels_and_missing_levels():
     ]
     kept = select_samples(rows, levels=[4, 5])
     assert [sample.id for sample in kept] == ["a", "b"]
+
+
+def test_level_filter_runs_before_the_fixed_draw():
+    rows = [_sample(f"hard-{index:03d}", 4 + index % 2) for index in range(140)]
+    rows.extend(_sample(f"easy-{index:03d}", 3) for index in range(40))
+    picked = select_samples(rows, levels=[4, 5], sample_size=100, sample_seed=42)
+    assert len(picked) == 100
+    assert {sample.metadata["level"] for sample in picked} <= {4, 5}
+    again = select_samples(list(reversed(rows)), levels=[4, 5], sample_size=100, sample_seed=42)
+    assert [sample.id for sample in picked] == [sample.id for sample in again]
 
 
 def test_logiqa_and_gpqa_sample_100_with_a_stable_seed():
