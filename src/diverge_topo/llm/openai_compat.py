@@ -42,7 +42,7 @@ class OpenAICompatClient:
         if self._sdk is None:
             from openai import AsyncOpenAI
 
-            api_key = os.environ.get(self.endpoint.api_key_env) or "EMPTY"
+            api_key = self.endpoint.api_key or os.environ.get(self.endpoint.api_key_env) or "EMPTY"
             kwargs: dict = {"api_key": api_key, "timeout": self.timeout}
             if self.endpoint.base_url:
                 kwargs["base_url"] = self.endpoint.base_url

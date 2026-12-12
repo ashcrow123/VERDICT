@@ -40,6 +40,30 @@ def test_all_declared_configs_validate():
     assert samples and samples[0].gold_answer
 
 
+def test_hosted_flash_models_use_128k_and_keep_keys_out_of_dumps():
+    root = project_root()
+    expected = {
+        "qwen37_flash.yaml": ("qwen3.7-flash", "llm-p2o88you2a8fbq3e.cn-beijing.maas.aliyuncs.com"),
+        "step37_flash.yaml": ("stepfun/step-3.7-flash", "llm-p2o88you2a8fbq3e.cn-beijing.maas.aliyuncs.com"),
+        "glm53_flash.yaml": ("ZHIPU/GLM-5.3-Flash", "llm-p2o88you2a8fbq3e.cn-beijing.maas.aliyuncs.com"),
+        "hy4_flash.yaml": ("hy4-flash", "tokenhub.tencentmaas.com"),
+    }
+    for filename, (model_name, host) in expected.items():
+        experiment = load_experiment(
+            root / "configs/base.yaml",
+            root / "configs/methods/cot_single.yaml",
+            root / "configs/models" / filename,
+            root / "configs/datasets/math500.yaml",
+        )
+        endpoint = experiment.model.endpoints()[0]
+        assert endpoint.model == model_name
+        assert host in (endpoint.base_url or "")
+        assert experiment.model.max_tokens == 128000
+        assert experiment.model.timeout == 1200
+        assert endpoint.api_key
+        assert "api_key" not in endpoint.model_dump()
+
+
 def test_choice_dataset_loads():
     from diverge_topo.config import DatasetConfig
 

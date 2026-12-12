@@ -6,6 +6,10 @@ __pycache__/
 .ruff_cache/
 .cache/
 logs/
+configs/models/qwen37_flash.yaml
+configs/models/step37_flash.yaml
+configs/models/glm53_flash.yaml
+configs/models/hy4_flash.yaml
 dist/
 build/
 *.egg-info/

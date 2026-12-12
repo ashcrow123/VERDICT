@@ -65,6 +65,7 @@ class ModelEndpoint(_Strict):
     model: str
     base_url: str | None = None
     api_key_env: str = "OPENAI_API_KEY"
+    api_key: str | None = Field(default=None, exclude=True, repr=False)
     supports_logprobs: bool = True
     completion_limit_param: TokenLimitParam = "max_tokens"
     reasoning_effort: ReasoningEffort | None = "low"
@@ -75,6 +76,7 @@ class ModelConfig(_Strict):
     model: str | None = None
     base_url: str | None = None
     api_key_env: str = "OPENAI_API_KEY"
+    api_key: str | None = Field(default=None, exclude=True, repr=False)
     supports_logprobs: bool = True
     completion_limit_param: TokenLimitParam = "max_tokens"
     reasoning_effort: ReasoningEffort | None = "low"
@@ -99,6 +101,7 @@ class ModelConfig(_Strict):
                 model=self.model,
                 base_url=self.base_url,
                 api_key_env=self.api_key_env,
+                api_key=self.api_key,
                 supports_logprobs=self.supports_logprobs,
                 completion_limit_param=self.completion_limit_param,
                 reasoning_effort=self.reasoning_effort,
