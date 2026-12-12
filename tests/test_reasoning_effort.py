@@ -38,7 +38,7 @@ def test_model_configs_set_low_effort_except_gpt41_mini():
     assert qwen.model.endpoints()[0].reasoning_effort == "low"
     gpt = load_experiment(base, method, root / "configs/models/gpt41_mini.yaml", dataset)
     assert gpt.model.endpoints()[0].reasoning_effort is None
-    pool = load_experiment(base, method, root / "configs/models/heterogeneous_pool.yaml", dataset)
+    pool = load_experiment(base, method, root / "configs/models/heterogeneous_pool.example.yaml", dataset)
     efforts = [item.reasoning_effort for item in pool.model.endpoints()]
-    assert efforts == ["low", None]
+    assert efforts == ["low", "low", "low", "low"]
     assert ModelConfig(name="plain", model="deepseek-v4-pro").reasoning_effort == "low"

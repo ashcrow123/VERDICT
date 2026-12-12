@@ -27,11 +27,37 @@ def test_all_declared_configs_validate():
     pool = load_experiment(
         root / "configs/base.yaml",
         root / "configs/methods/diverge_topo.yaml",
-        root / "configs/models/heterogeneous_pool.yaml",
+        root / "configs/models/heterogeneous_pool.example.yaml",
         root / "configs/datasets/logiqa2.yaml",
     )
-    assert len(pool.model.endpoints()) == 2
-    assert pool.model.endpoints()[0].supports_logprobs is True
+    assert [item.model for item in pool.model.endpoints()] == [
+        "qwen3.7-flash",
+        "stepfun/step-3.7-flash",
+        "ZHIPU/GLM-5.3-Flash",
+        "hy4-flash",
+    ]
+    assert [item.api_key_env for item in pool.model.endpoints()] == [
+        "ALIYUN_MAAS_API_KEY",
+        "ALIYUN_MAAS_API_KEY",
+        "ALIYUN_MAAS_API_KEY",
+        "TENCENT_MAAS_API_KEY",
+    ]
+    assert pool.model.max_tokens == 128000
+    assert pool.model.timeout == 1200
+    assert all(item.supports_logprobs for item in pool.model.endpoints())
+    assert all(item.api_key is None for item in pool.model.endpoints())
+    private_pool = root / "configs/models/heterogeneous_pool.yaml"
+    if private_pool.is_file():
+        local = load_experiment(
+            root / "configs/base.yaml",
+            root / "configs/methods/diverge_topo.yaml",
+            private_pool,
+            root / "configs/datasets/logiqa2.yaml",
+        )
+        assert [item.model for item in local.model.endpoints()] == [
+            item.model for item in pool.model.endpoints()
+        ]
+        assert all(item.api_key for item in local.model.endpoints())
     matrix = load_matrix(root / "configs/matrix.yaml")
     assert "diverge_topo" in Path(matrix.methods[-1]).name or any(
         "diverge_topo" in item for item in matrix.methods

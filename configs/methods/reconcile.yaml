@@ -5,3 +5,6 @@ rollout_temperature: 0.7
 final_readout: weighted
 graph:
   type: complete
+# 可选。JSON 以智能体编号为键，值为 question/answer/explanation 列表。
+# 不填则讨论提示里不放纠错示例。
+# convincing_samples_path:

@@ -31,21 +31,30 @@ Put API keys in environment variables named by `api_key_env`. Do not write keys 
 
 ```bash
 export OPENAI_API_KEY=...
-export DASHSCOPE_API_KEY=...   # only DyTopo embedding calls this
+export DASHSCOPE_API_KEY=...      # only DyTopo embedding calls this
+export ALIYUN_MAAS_API_KEY=...    # the first three endpoints in the pool example
+export TENCENT_MAAS_API_KEY=...   # hy4-flash in the pool example
 ```
 
 ### Heterogeneous agents
 
-`configs/models/heterogeneous_pool.yaml` lists one endpoint per block under `agents`. Agent `i` calls endpoint `i % number of endpoints`. A call with no agent id, such as divergence location, uses the first endpoint.
+The checked-in example is `configs/models/heterogeneous_pool.example.yaml`. It contains no keys. Copy it to `heterogeneous_pool.yaml` in the same directory, replace each `base_url`, and export the two key variables above. The local file that holds keys is gitignored.
 
-With the current two-endpoint pool and 4 agents:
+Each block under `agents` is one endpoint. Agent `i` calls endpoint `i % number of endpoints`. A call with no agent id, such as divergence location, uses the first endpoint. The example has 4 endpoints, so the default of 4 agents lines up one to one:
 
-| Agents | Endpoint |
-| --- | --- |
-| 0, 2 | first block |
-| 1, 3 | second block |
+| Agent | Model | Key variable |
+| --- | --- | --- |
+| 0 | `qwen3.7-flash` | `ALIYUN_MAAS_API_KEY` |
+| 1 | `stepfun/step-3.7-flash` | `ALIYUN_MAAS_API_KEY` |
+| 2 | `ZHIPU/GLM-5.3-Flash` | `ALIYUN_MAAS_API_KEY` |
+| 3 | `hy4-flash` | `TENCENT_MAAS_API_KEY` |
 
-Edit `base_url`, `model`, and `api_key_env` on each block before a real run. The checked-in pool points at a local OpenAI-compatible server and `gpt-4.1-mini`.
+The example caps generation at 128000 tokens and sets the timeout to 1200 seconds.
+
+```bash
+cp configs/models/heterogeneous_pool.example.yaml configs/models/heterogeneous_pool.yaml
+diverge-topo run --model configs/models/heterogeneous_pool.yaml
+```
 
 ### DyTopo embeddings
 

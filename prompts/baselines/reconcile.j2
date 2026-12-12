@@ -6,5 +6,10 @@ On the last line write Confidence: <a number between 0 and 1>.
 Question:
 {{ question }}
 
-Peer solutions for attempt {{ agent_index }}:
+Grouped answers from the previous round, for attempt {{ agent_index }}:
 {{ peers }}
+{% if convincing_samples %}
+
+Demonstrations that can correct other agents:
+{{ convincing_samples }}
+{% endif %}

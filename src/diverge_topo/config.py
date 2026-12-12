@@ -160,6 +160,7 @@ class MethodConfig(_Strict):
     prune_rank: int = 2
     variant: Literal["dropout", "prune"] = "dropout"
     ablation: str | None = None
+    convincing_samples_path: str | None = None
 
 
 class DatasetConfig(_Strict):

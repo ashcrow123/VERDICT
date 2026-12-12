@@ -10,6 +10,7 @@ configs/models/qwen37_flash.yaml
 configs/models/step37_flash.yaml
 configs/models/glm53_flash.yaml
 configs/models/hy4_flash.yaml
+configs/models/heterogeneous_pool.yaml
 dist/
 build/
 *.egg-info/

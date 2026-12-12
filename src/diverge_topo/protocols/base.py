@@ -134,6 +134,19 @@ class ReadoutDecision:
     readout: dict | None = None
 
 
+def calibrate_reconcile_confidence(value: float) -> float:
+    """论文附录 B.4：把口头置信度压成分档权重后再投票。"""
+    if value == 1.0:
+        return 1.0
+    if 0.9 <= value < 1.0:
+        return 0.8
+    if 0.8 <= value < 0.9:
+        return 0.5
+    if 0.6 < value < 0.8:
+        return 0.3
+    return 0.1
+
+
 def format_trajectory_block(
     trajectory: Trajectory,
     *,
@@ -298,6 +311,8 @@ class CollaborationProtocol(ABC):
             if not answer:
                 continue
             weight = float(weights.get(trajectory.agent_id, 1.0))
+            if self.method.method_name == "reconcile":
+                weight = calibrate_reconcile_confidence(weight)
             placed = False
             for bucket in buckets:
                 if self.matcher.equivalent(answer, bucket["answer"]):

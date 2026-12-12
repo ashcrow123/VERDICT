@@ -31,21 +31,30 @@ uv sync
 
 ```bash
 export OPENAI_API_KEY=...
-export DASHSCOPE_API_KEY=...   # 只有 DyTopo 的向量调用会读它
+export DASHSCOPE_API_KEY=...      # 只有 DyTopo 的向量调用会读它
+export ALIYUN_MAAS_API_KEY=...    # 混合池示例里的前三个端点
+export TENCENT_MAAS_API_KEY=...   # 混合池示例里的 hy4-flash
 ```
 
 ### 异质智能体
 
-`configs/models/heterogeneous_pool.yaml` 的 `agents` 下列出每个端点。编号为 `i` 的智能体调用第 `i % 端点数` 个端点。没有智能体编号的调用，例如分叉定位，走第一个端点。
+仓库里的使用例是 `configs/models/heterogeneous_pool.example.yaml`。它没有密钥。复制成同目录的 `heterogeneous_pool.yaml`，把 `base_url` 换成自己的地址，再导出上面的两个密钥变量。本机那份含密钥的文件已被 Git 忽略。
 
-按当前这份两端口配置、4 个智能体：
+`agents` 下每一块是一个端点。编号为 `i` 的智能体调用第 `i % 端点数` 个端点。没有智能体编号的调用，例如分叉定位，走第一个端点。示例里是 4 个端点，默认 4 个智能体时一一对应：
 
-| 智能体 | 端点 |
-| --- | --- |
-| 0、2 | 第一个 |
-| 1、3 | 第二个 |
+| 智能体 | 模型 | 密钥变量 |
+| --- | --- | --- |
+| 0 | `qwen3.7-flash` | `ALIYUN_MAAS_API_KEY` |
+| 1 | `stepfun/step-3.7-flash` | `ALIYUN_MAAS_API_KEY` |
+| 2 | `ZHIPU/GLM-5.3-Flash` | `ALIYUN_MAAS_API_KEY` |
+| 3 | `hy4-flash` | `TENCENT_MAAS_API_KEY` |
 
-正式实验前，改每个端点的 `base_url`、`model` 和 `api_key_env`。仓库里的池子指向本机的 OpenAI 兼容服务和 `gpt-4.1-mini`。
+示例里的生成上限是 128000，超时是 1200 秒。
+
+```bash
+cp configs/models/heterogeneous_pool.example.yaml configs/models/heterogeneous_pool.yaml
+diverge-topo run --model configs/models/heterogeneous_pool.yaml
+```
 
 ### DyTopo 的向量接口
 

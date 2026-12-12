@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 
-from diverge_topo.domain.metrics_schema import TokenLedger
-from diverge_topo.domain.models import CallRole, Trajectory
+from diverge_topo.domain.metrics_schema import TokenLedger, estimate_tokens
+from diverge_topo.domain.models import CallRole, OpinionGroup, Trajectory
 from diverge_topo.domain.topology import DirectedEdge
+from diverge_topo.paths import resolve_project_path
 from diverge_topo.protocols.base import CollaborationProtocol, RoundOutcome, current_scratch
 from diverge_topo.protocols.graphs import (
     communication_edges,
@@ -17,7 +20,7 @@ from diverge_topo.protocols.graphs import (
 from diverge_topo.protocols.registry import register_protocol
 from diverge_topo.protocols.snapshot import make_snapshot
 from diverge_topo.tasks.dataset_loader import ProblemSample
-from diverge_topo.tasks.step_parser import parse_confidence, parse_query_key
+from diverge_topo.tasks.step_parser import apply_canonical, parse_confidence, parse_model_output, parse_query_key
 
 FREE_MAD_SYSTEM = (
     "You are an independent reasoner. Do not adopt a peer answer merely because it is common. "
@@ -160,10 +163,100 @@ class SparseMADProtocol(StaticGraphMADProtocol):
     pass
 
 
+def _load_convincing_samples(path: str | None) -> dict[int, list[dict[str, str]]]:
+    if not path:
+        return {}
+    file_path = resolve_project_path(path)
+    if not file_path.is_file():
+        raise FileNotFoundError(f"convincing samples not found: {file_path}")
+    payload = json.loads(file_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"convincing samples must be an object keyed by agent id: {file_path}")
+    samples: dict[int, list[dict[str, str]]] = {}
+    for key, items in payload.items():
+        if not isinstance(items, list):
+            raise ValueError(f"convincing samples for agent {key} must be a list")
+        kept: list[dict[str, str]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            question = str(item.get("question") or "").strip()
+            answer = str(item.get("answer") or "").strip()
+            explanation = str(item.get("explanation") or "").strip()
+            if question and answer and explanation:
+                kept.append({"question": question, "answer": answer, "explanation": explanation})
+        samples[int(key)] = kept
+    return samples
+
+
+def _format_convincing_samples(samples: dict[int, list[dict[str, str]]], agent_id: int) -> str:
+    blocks: list[str] = []
+    for other_id in sorted(samples):
+        if other_id == agent_id or not samples[other_id]:
+            continue
+        lines = [f"Examples for agent {other_id + 1}:"]
+        for index, item in enumerate(samples[other_id], start=1):
+            lines.append(
+                "\n".join(
+                    [
+                        f"Example {index}",
+                        f"Question: {item['question']}",
+                        f"Answer: {item['answer']}",
+                        f"Explanation: {item['explanation']}",
+                    ]
+                )
+            )
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _format_grouped_answers(
+    groups: list[OpinionGroup],
+    trajectories: list[Trajectory],
+    confidences: dict[int, float],
+) -> str:
+    by_id = {item.agent_id: item for item in trajectories}
+    blocks: list[str] = []
+    for group in groups:
+        lines = [f"Answer group: {group.canonical_answer}"]
+        for agent_id in group.member_ids:
+            trajectory = by_id[agent_id]
+            confidence = float(confidences.get(agent_id, 1.0))
+            lines.append(f"Agent {agent_id + 1} confidence: {confidence:.2f}")
+            lines.append(trajectory.reasoning_text)
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
 @register_protocol("reconcile")
 class ReConcileProtocol(StaticGraphMADProtocol):
     template = "baselines/reconcile.j2"
+    initial_template = "baselines/reconcile_initial.j2"
     show_confidence = True
+
+    def rollout_key(self, problem: ProblemSample) -> str:
+        payload = {
+            "dataset": self.dataset_name,
+            "problem": problem.id,
+            "model": self.model_name,
+            "agents": self.num_agents,
+            "seed": self.seed,
+            "temperature": self.method.rollout_temperature,
+            "max_tokens": self.max_tokens,
+            "prompt": self.prompts.file_hash(self.initial_template),
+            "logprobs": self.ask_logprobs,
+        }
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _initial_messages(self, problem: ProblemSample, agent_id: int) -> list[dict[str, str]]:
+        content = self.prompts.render(
+            self.initial_template,
+            question=problem.question,
+            agent_index=agent_id + 1,
+            num_agents=self.num_agents,
+        )
+        return [{"role": "user", "content": content}]
 
     async def evolve_round(self, problem, trajectories, round_idx, ledger) -> RoundOutcome:
         scratch = current_scratch()
@@ -172,7 +265,67 @@ class ReConcileProtocol(StaticGraphMADProtocol):
                 trajectory.agent_id,
                 parse_confidence(trajectory.raw_response, 1.0),
             )
-        return await super().evolve_round(problem, trajectories, round_idx, ledger)
+        stopped = self.stop_if_consensus(problem, trajectories, round_idx)
+        if stopped is not None:
+            return stopped
+        voting = self._voting_trajectories(trajectories)
+        groups = self.group_answers(voting)
+        grouped = _format_grouped_answers(groups, voting, scratch.confidences)
+        samples = _load_convincing_samples(self.method.convincing_samples_path)
+        edges = communication_edges(
+            [item.agent_id for item in voting],
+            self.method.graph,
+            kind="debate",
+        )
+        updated = await self._discuss_grouped(problem, trajectories, grouped, samples, round_idx, ledger)
+        return _snapshot_continue(self, problem, trajectories, updated, round_idx, edges)
+
+    async def _discuss_grouped(
+        self,
+        problem: ProblemSample,
+        trajectories: list[Trajectory],
+        grouped: str,
+        samples: dict[int, list[dict[str, str]]],
+        round_idx: int,
+        ledger: TokenLedger,
+    ) -> list[Trajectory]:
+        scratch = current_scratch()
+
+        async def update_one(trajectory: Trajectory) -> Trajectory:
+            convincing = _format_convincing_samples(samples, trajectory.agent_id)
+            user = self.prompts.render(
+                self.template,
+                question=problem.question,
+                peers=grouped,
+                agent_index=trajectory.agent_id + 1,
+                convincing_samples=convincing,
+            )
+            ledger.add_comm(estimate_tokens(user))
+            response = await self.llm.complete(
+                [{"role": "user", "content": user}],
+                temperature=self.method.rollout_temperature,
+                max_tokens=self.max_tokens,
+                logprobs=self.ask_logprobs,
+                role=CallRole.BASELINE_BROADCAST,
+                agent_id=trajectory.agent_id,
+            )
+            parsed = apply_canonical(
+                parse_model_output(
+                    response.text,
+                    trajectory.agent_id,
+                    round_idx + 1,
+                    response.avg_logprob,
+                ),
+                self.matcher,
+            )
+            scratch.confidences[trajectory.agent_id] = parse_confidence(
+                response.text,
+                scratch.confidences.get(trajectory.agent_id, 1.0),
+            )
+            return parsed
+
+        updated = await asyncio.gather(*(update_one(item) for item in trajectories))
+        return list(updated)
 
 
 @register_protocol("free_mad")
@@ -197,9 +350,6 @@ class FreeMADProtocol(StaticGraphMADProtocol):
         ledger: TokenLedger,
     ) -> RoundOutcome:
         self._score_initial(trajectories)
-        stopped = self.stop_if_consensus(problem, trajectories, round_idx)
-        if stopped is not None:
-            return stopped
         voting = self._voting_trajectories(trajectories)
         edges = communication_edges(
             [item.agent_id for item in voting],
