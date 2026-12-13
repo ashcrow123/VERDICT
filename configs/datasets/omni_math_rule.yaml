@@ -1,0 +1,10 @@
+name: omni_math_rule
+path: data/benchmarks/omni_math_rule.jsonl
+matcher: math_rule
+difficulty_min: 7
+difficulty_max: 10
+sample_size: 100
+sample_seed: 42
+# Omni-MATH-Rule。T4 取难度闭区间 [7, 10]（论文把 7 同时写进 T3 和 T4，这里归入 T4）。
+# 判分使用 Qwen2.5-Math / Omni-MATH-Rule 的 math_equal，不调用模型。
+# 重新生成：.venv/bin/python scripts/prepare_benchmarks.py

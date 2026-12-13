@@ -34,4 +34,5 @@ def build_protocol(config: ExperimentConfig, llm, prompts: PromptStore, rollout_
         rollout_cache=rollout_cache,
         max_tokens=config.model.max_tokens,
         ask_logprobs=any(endpoint.supports_logprobs for endpoint in endpoints),
+        initial_prompt=config.dataset.initial_prompt or "initial_rollout.j2",
     )

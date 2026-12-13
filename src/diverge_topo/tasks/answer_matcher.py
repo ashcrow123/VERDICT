@@ -240,6 +240,14 @@ MATCHER_REGISTRY: dict[str, type[AnswerEquivalenceMatcher]] = {
 
 
 def build_matcher(name: str) -> AnswerEquivalenceMatcher:
+    if name == "math_rule":
+        from diverge_topo.tasks.math_rule import MathRuleMatcher
+
+        return MathRuleMatcher()
+    if name == "pencil_puzzle":
+        from diverge_topo.tasks.pencil_matcher import PencilPuzzleMatcher
+
+        return PencilPuzzleMatcher()
     try:
         return MATCHER_REGISTRY[name]()
     except KeyError as exc:

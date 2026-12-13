@@ -75,3 +75,80 @@ def test_dataset_config_accepts_the_new_fields():
         sample_seed=42,
     )
     assert config.levels == [4, 5]
+
+
+def _diff(sample_id: str, difficulty: object) -> ProblemSample:
+    return ProblemSample(
+        id=sample_id,
+        question="q",
+        gold_answer="1",
+        metadata={"difficulty": difficulty},
+    )
+
+
+def test_difficulty_interval_keeps_closed_t4_range():
+    rows = [
+        _diff("low", 6.9),
+        _diff("edge", 7),
+        _diff("mid", 7.5),
+        _diff("high", 10),
+        _diff("over", 10.25),
+        _diff("missing", "hard"),
+    ]
+    kept = select_samples(rows, difficulty_min=7, difficulty_max=10)
+    assert [sample.id for sample in kept] == ["edge", "mid", "high"]
+
+
+def test_stratum_draw_is_stable_and_caps_each_group():
+    rows = []
+    for kind, count in (("sudoku", 8), ("tapa", 3), ("slither", 5)):
+        for index in range(count):
+            rows.append(
+                ProblemSample(
+                    id=f"{kind}-{index:02d}",
+                    question="q",
+                    gold_answer="https://puzz.link/p?x",
+                    metadata={"pid": kind},
+                )
+            )
+    picked = select_samples(rows, stratum_field="pid", per_stratum=5, sample_seed=42)
+    again = select_samples(list(reversed(rows)), stratum_field="pid", per_stratum=5, sample_seed=42)
+    assert [sample.id for sample in picked] == [sample.id for sample in again]
+    counts = {}
+    for sample in picked:
+        counts[sample.metadata["pid"]] = counts.get(sample.metadata["pid"], 0) + 1
+    assert counts == {"slither": 5, "sudoku": 5, "tapa": 3}
+
+
+def test_new_benchmarks_load_their_hundred_item_slices():
+    root = project_root()
+    base = root / "configs/base.yaml"
+    method = root / "configs/methods/diverge_topo.yaml"
+    model = root / "configs/models/gpt41_mini.yaml"
+
+    small = load_experiment(base, method, model, root / "configs/datasets/smallmath.yaml")
+    small_rows = load_dataset(small.dataset)
+    assert small.dataset.levels == [6]
+    assert small.dataset.sample_size == 100
+    assert len(small_rows) == 100
+    assert {row.metadata["level"] for row in small_rows} == {6}
+
+    omni = load_experiment(base, method, model, root / "configs/datasets/omni_math_rule.yaml")
+    omni_rows = load_dataset(omni.dataset)
+    assert omni.dataset.matcher == "math_rule"
+    assert omni.dataset.difficulty_min == 7
+    assert omni.dataset.difficulty_max == 10
+    assert len(omni_rows) == 100
+    assert all(7 <= row.metadata["difficulty"] <= 10 for row in omni_rows)
+
+    pencil = load_experiment(base, method, model, root / "configs/datasets/pencil_puzzle.yaml")
+    pencil_rows = load_dataset(pencil.dataset)
+    assert pencil.dataset.matcher == "pencil_puzzle"
+    assert pencil.dataset.per_stratum == 5
+    assert pencil.dataset.initial_prompt == "pencil_initial.j2"
+    assert len(pencil_rows) == 100
+    counts = {}
+    for row in pencil_rows:
+        counts[row.metadata["pid"]] = counts.get(row.metadata["pid"], 0) + 1
+    assert len(counts) == 20
+    assert set(counts.values()) == {5}

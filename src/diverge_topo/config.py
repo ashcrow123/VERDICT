@@ -166,11 +166,26 @@ class MethodConfig(_Strict):
 class DatasetConfig(_Strict):
     name: str
     path: str
-    matcher: Literal["math_sympy", "choice", "normalized_text"] = "math_sympy"
+    matcher: Literal["math_sympy", "math_rule", "choice", "normalized_text", "pencil_puzzle"] = (
+        "math_sympy"
+    )
     encoding: str = "utf-8"
     levels: list[int] | None = None
+    difficulty_min: float | None = None
+    difficulty_max: float | None = None
+    stratum_field: str | None = None
+    per_stratum: int | None = None
     sample_size: int | None = None
     sample_seed: int = 42
+    initial_prompt: str | None = None
+
+    @model_validator(mode="after")
+    def _check_stratum(self) -> DatasetConfig:
+        if self.per_stratum is not None and not self.stratum_field:
+            raise ValueError("per_stratum requires stratum_field")
+        if self.per_stratum is not None and self.per_stratum < 1:
+            raise ValueError("per_stratum must be positive")
+        return self
 
 
 class ExperimentConfig(_Strict):

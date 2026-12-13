@@ -34,6 +34,30 @@ def _prompt_hashes(directory: Path) -> dict[str, str]:
     return hashes
 
 
+def _dataset_fingerprint(config: ExperimentConfig, dataset_file: Path) -> dict:
+    dataset = config.dataset
+    payload = {
+        "name": dataset.name,
+        "path": str(dataset.path).replace("\\", "/"),
+        "matcher": dataset.matcher,
+        "levels": dataset.levels,
+        "sample_size": dataset.sample_size,
+        "sample_seed": dataset.sample_seed,
+        "file_sha256": _file_sha256(dataset_file),
+    }
+    if dataset.difficulty_min is not None:
+        payload["difficulty_min"] = dataset.difficulty_min
+    if dataset.difficulty_max is not None:
+        payload["difficulty_max"] = dataset.difficulty_max
+    if dataset.stratum_field:
+        payload["stratum_field"] = dataset.stratum_field
+    if dataset.per_stratum is not None:
+        payload["per_stratum"] = dataset.per_stratum
+    if dataset.initial_prompt:
+        payload["initial_prompt"] = dataset.initial_prompt
+    return payload
+
+
 def experiment_record(config: ExperimentConfig) -> dict:
     dataset_file = resolve_project_path(config.dataset.path)
     prompts_dir = resolve_project_path(config.runtime.prompts_dir)
@@ -42,15 +66,7 @@ def experiment_record(config: ExperimentConfig) -> dict:
         "endpoints": [item.model_dump(mode="json") for item in config.model.endpoints()],
         "max_tokens": config.model.max_tokens,
         "temperature": config.model.temperature,
-        "dataset": {
-            "name": config.dataset.name,
-            "path": str(config.dataset.path).replace("\\", "/"),
-            "matcher": config.dataset.matcher,
-            "levels": config.dataset.levels,
-            "sample_size": config.dataset.sample_size,
-            "sample_seed": config.dataset.sample_seed,
-            "file_sha256": _file_sha256(dataset_file),
-        },
+        "dataset": _dataset_fingerprint(config, dataset_file),
         "seed": config.runtime.seed,
         "prompts": _prompt_hashes(prompts_dir),
         "embedding": {

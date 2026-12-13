@@ -39,6 +39,10 @@ def load_dataset(config: DatasetConfig) -> list[ProblemSample]:
     return select_samples(
         samples,
         levels=config.levels,
+        difficulty_min=config.difficulty_min,
+        difficulty_max=config.difficulty_max,
+        stratum_field=config.stratum_field,
+        per_stratum=config.per_stratum,
         sample_size=config.sample_size,
         sample_seed=config.sample_seed,
     )
@@ -48,19 +52,83 @@ def select_samples(
     samples: list[ProblemSample],
     *,
     levels: list[int] | None = None,
+    difficulty_min: float | None = None,
+    difficulty_max: float | None = None,
+    stratum_field: str | None = None,
+    per_stratum: int | None = None,
     sample_size: int | None = None,
     sample_seed: int = 42,
 ) -> list[ProblemSample]:
-    """先按难度级别过滤，再按种子无放回抽取。不足 sample_size 时保留全部。"""
+    """先按整数 level，再按难度区间，再按类型定额，最后全体无放回抽取。
+
+    某一层过滤后不足定额时保留该层的全部。全体抽样不足 sample_size 时同样全部保留。
+    """
     chosen = samples
     if levels is not None:
         allowed = {int(level) for level in levels}
         chosen = [sample for sample in chosen if _level_of(sample) in allowed]
+    if difficulty_min is not None or difficulty_max is not None:
+        chosen = [
+            sample
+            for sample in chosen
+            if _in_difficulty(sample, difficulty_min, difficulty_max)
+        ]
+    if stratum_field and per_stratum is not None:
+        chosen = _sample_strata(chosen, stratum_field, per_stratum, sample_seed)
     if sample_size is None or sample_size >= len(chosen):
         return chosen
     ordered = sorted(chosen, key=lambda sample: sample.id)
     picked = random.Random(sample_seed).sample(ordered, sample_size)
     return sorted(picked, key=lambda sample: sample.id)
+
+
+def _sample_strata(
+    samples: list[ProblemSample],
+    field: str,
+    per_stratum: int,
+    sample_seed: int,
+) -> list[ProblemSample]:
+    groups: dict[str, list[ProblemSample]] = {}
+    for sample in samples:
+        raw = sample.metadata.get(field)
+        key = "" if raw is None else str(raw)
+        groups.setdefault(key, []).append(sample)
+    picked: list[ProblemSample] = []
+    for key in sorted(groups):
+        ordered = sorted(groups[key], key=lambda sample: sample.id)
+        if per_stratum >= len(ordered):
+            picked.extend(ordered)
+            continue
+        drawn = random.Random(f"{sample_seed}:{key}").sample(ordered, per_stratum)
+        picked.extend(drawn)
+    return sorted(picked, key=lambda sample: sample.id)
+
+
+def _difficulty_of(sample: ProblemSample) -> float | None:
+    raw = sample.metadata.get("difficulty")
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    try:
+        return float(str(raw).strip())
+    except ValueError:
+        return None
+
+
+def _in_difficulty(
+    sample: ProblemSample,
+    low: float | None,
+    high: float | None,
+) -> bool:
+    value = _difficulty_of(sample)
+    if value is None:
+        return False
+    if low is not None and value < low:
+        return False
+    if high is not None and value > high:
+        return False
+    return True
 
 
 def _level_of(sample: ProblemSample) -> int | None:

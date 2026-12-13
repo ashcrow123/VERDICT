@@ -25,6 +25,7 @@ from diverge_topo.protocols.registry import register_protocol
 from diverge_topo.protocols.snapshot import make_snapshot
 from diverge_topo.tasks.answer_matcher import AnswerEquivalenceMatcher
 from diverge_topo.tasks.dataset_loader import ProblemSample
+from diverge_topo.tasks.pencil_matcher import bind_puzzle_url, puzzle_url_of, reset_puzzle_url
 from diverge_topo.tasks.step_parser import apply_canonical, parse_confidence, parse_model_output
 
 _SCRATCH: ContextVar["EpisodeScratch | None"] = ContextVar("diverge_topo_scratch", default=None)
@@ -176,6 +177,7 @@ class CollaborationProtocol(ABC):
         rollout_cache,
         max_tokens: int,
         ask_logprobs: bool,
+        initial_prompt: str = "initial_rollout.j2",
     ) -> None:
         self.llm = llm
         self.matcher = matcher
@@ -187,6 +189,7 @@ class CollaborationProtocol(ABC):
         self.rollout_cache = rollout_cache
         self.max_tokens = max_tokens
         self.ask_logprobs = ask_logprobs
+        self.initial_prompt = initial_prompt
         self.progress_store = None
 
     @property
@@ -240,7 +243,7 @@ class CollaborationProtocol(ABC):
             "seed": self.seed,
             "temperature": self.method.rollout_temperature,
             "max_tokens": self.max_tokens,
-            "prompt": self.prompts.file_hash("initial_rollout.j2"),
+            "prompt": self.prompts.file_hash(self.initial_prompt),
             "logprobs": self.ask_logprobs,
         }
         raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
@@ -248,7 +251,7 @@ class CollaborationProtocol(ABC):
 
     def _initial_messages(self, problem: ProblemSample, agent_id: int) -> list[dict[str, str]]:
         content = self.prompts.render(
-            "initial_rollout.j2",
+            self.initial_prompt,
             question=problem.question,
             agent_index=agent_id + 1,
             num_agents=self.num_agents,
@@ -549,6 +552,7 @@ class CollaborationProtocol(ABC):
         scratch = scratch_from_dict(restored.get("scratch") if restored else None)
         ledger_token = bind_ledger(ledger)
         scratch_token = _SCRATCH.set(scratch)
+        puzzle_token = bind_puzzle_url(puzzle_url_of(problem))
         started = time.perf_counter()
         elapsed_before = float(restored.get("elapsed_sec") or 0.0) if restored else 0.0
         try:
@@ -630,6 +634,7 @@ class CollaborationProtocol(ABC):
                 readout=decision.readout,
             )
         finally:
+            reset_puzzle_url(puzzle_token)
             reset_ledger(ledger_token)
             _SCRATCH.reset(scratch_token)
 

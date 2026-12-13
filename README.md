@@ -159,7 +159,7 @@ Ablations live in `configs/methods/ablations/`. Each one is still `diverge_topo`
 
 ## Benchmarks
 
-The official releases are not in the repository. Each dataset YAML points at a few placeholder rows under `data/samples/` so the loader can be exercised. Before a paper run, set `path` to your JSONL. The filters below are applied at load time, so they take effect on the full file without another command.
+MATH-500, AIME, LogiQA 2.0, and GPQA Diamond still point at placeholder rows under `data/samples/`. Before a paper run on those four, set `path` to your JSONL. The three benchmarks below are already the sampled slices in `data/benchmarks/`. Filters run at load time, so pointing `path` at a full release keeps the same draw.
 
 | Dataset | Config | Matcher | What is loaded |
 | --- | --- | --- | --- |
@@ -167,6 +167,9 @@ The official releases are not in the repository. Each dataset YAML points at a f
 | AIME 2024–2025 | `configs/datasets/aime_24_25.yaml` | SymPy | Every row in the file |
 | LogiQA 2.0 | `configs/datasets/logiqa2.yaml` | multiple choice | 100 rows, seed 42 |
 | GPQA Diamond | `configs/datasets/gpqa_diamond.yaml` | multiple choice | 100 rows, seed 42 |
+| SmallMath | `configs/datasets/smallmath.yaml` | SymPy | All 100 level-6 problems, seed 42 |
+| Omni-MATH-Rule | `configs/datasets/omni_math_rule.yaml` | rule grader | Difficulty 7 through 10, then 100 rows, seed 42 |
+| Pencil Puzzle Bench | `configs/datasets/pencil_puzzle.yaml` | move replay | 5 puzzles from each of 20 types, seed 42 |
 
 MATH-500 reads `level` from the row, or from `metadata.level`. Integers and labels such as `"Level 4"` both count. A row with no level is dropped. The remaining level 4 and 5 rows are then drawn down to 100.
 
@@ -183,6 +186,17 @@ Each JSONL line is one object:
 ```json
 {"id": "math-1", "question": "What is 1 + 1?", "answer": "2", "level": 4}
 ```
+
+SmallMath is MathArena's level-6 set (CC BY-NC-SA 4.0). That level already has 100 problems, so the draw keeps the whole level. Omni-MATH-Rule uses difficulty on a closed interval from 7 to 10, which is tier T4, then draws 100 with seed 42. Its matcher is the Qwen2.5-Math / Omni-MATH-Rule `math_equal` rule grader: strings, numeric tolerance, tuples, matrices, and SymPy. MATH-500 and AIME stay on the original SymPy matcher.
+
+Pencil Puzzle Bench takes the Golden 300 set and draws 5 puzzles from each of the 20 types. The stored answer is the puzz.link URL. A prediction is a JSON list of pzpr.js moves. Scoring replays those moves with `ppbench.Puzzle.isComplete()` and does not compare them to the official move string. Two different move lists that both finish the board count as the same answer. Install Node.js and the scorer before a pencil run:
+
+```bash
+uv pip install --python .venv/bin/python \
+  "ppbench @ git+https://github.com/approximatelabs/pencil-puzzle-bench"
+```
+
+Regenerate the three slices with `.venv/bin/python scripts/prepare_benchmarks.py`. Full downloads stay in `data/official/` and are not committed.
 
 `problem_id` / `uid`, `problem` / `prompt`, and `gold` / `gold_answer` / `target` are also read. Anything else is kept as metadata. The matrix in `configs/matrix.yaml` currently lists only MATH-500. Add the other dataset YAMLs under `datasets` to run them.
 

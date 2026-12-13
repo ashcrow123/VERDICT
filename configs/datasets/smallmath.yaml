@@ -1,0 +1,8 @@
+name: smallmath
+path: data/benchmarks/smallmath.jsonl
+matcher: math_sympy
+levels: [6]
+sample_size: 100
+sample_seed: 42
+# MathArena SmallMath，CC BY-NC-SA 4.0。Level 6 共 100 题，抽样后仍是这一整档。
+# 重新生成：.venv/bin/python scripts/prepare_benchmarks.py

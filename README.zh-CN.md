@@ -159,7 +159,7 @@ diverge-topo run --matrix configs/matrix.yaml
 
 ## 评测集
 
-官方试题还没有放进仓库。每份数据集配置都指向 `data/samples/` 里的几道占位题，只为确认加载流程能跑通。论文实验前，把 `path` 改成你的 JSONL。下面的筛选在加载时生效，换成全量文件后不用另写脚本。
+MATH-500、AIME、LogiQA 2.0 和 GPQA Diamond 仍然指向 `data/samples/` 里的占位题。这四项在论文实验前把 `path` 改成你的 JSONL。下面三个新基准已经是抽好的切片，放在 `data/benchmarks/`。筛选在加载时生效，把 `path` 指到全量文件后，抽出的仍是同一批题。
 
 | 数据集 | 配置 | 匹配器 | 实际加载 |
 | --- | --- | --- | --- |
@@ -167,6 +167,9 @@ diverge-topo run --matrix configs/matrix.yaml
 | AIME 2024–2025 | `configs/datasets/aime_24_25.yaml` | SymPy | 文件中的全部题目 |
 | LogiQA 2.0 | `configs/datasets/logiqa2.yaml` | 选择题 | 按种子 42 抽 100 题 |
 | GPQA Diamond | `configs/datasets/gpqa_diamond.yaml` | 选择题 | 按种子 42 抽 100 题 |
+| SmallMath | `configs/datasets/smallmath.yaml` | SymPy | level 6 的全部 100 题 |
+| Omni-MATH-Rule | `configs/datasets/omni_math_rule.yaml` | 规则判分 | 难度 7 到 10，再按种子 42 抽 100 题 |
+| Pencil Puzzle Bench | `configs/datasets/pencil_puzzle.yaml` | 走子重放 | 20 种谜题各抽 5 道，种子 42 |
 
 MATH-500 从题目的 `level` 或 `metadata.level` 读取难度。整数 `4` 和 `"Level 4"` 都算。没有难度字段的题会被丢掉。留下的 level 4 和 5 再抽到 100 题。
 
@@ -183,6 +186,17 @@ JSONL 每行一个对象，例如：
 ```json
 {"id": "math-1", "question": "What is 1 + 1?", "answer": "2", "level": 4}
 ```
+
+SmallMath 是 MathArena 的 level 6（许可证 CC BY-NC-SA 4.0）。这一档本来就是 100 题，所以抽样后仍是整档。Omni-MATH-Rule 的 T4 取难度闭区间 7 到 10，再按种子 42 抽 100 题。它的判分器是 Qwen2.5-Math / Omni-MATH-Rule 的 `math_equal`：字符串、数值误差、元组、矩阵和 SymPy。MATH-500 和 AIME 仍用原来的 SymPy 判分。
+
+Pencil Puzzle Bench 从 Golden 300 里按 20 个类型各抽 5 道。存下来的答案是 puzz.link 链接。模型要给出 JSON 走子列表。判分用 `ppbench.Puzzle.isComplete()` 重放，不和官方走法字符串比较。两套不同走法只要都能完成棋盘，就记成同一个答案。跑这个基准前安装 Node.js 和判分器：
+
+```bash
+uv pip install --python .venv/bin/python \
+  "ppbench @ git+https://github.com/approximatelabs/pencil-puzzle-bench"
+```
+
+三个切片可以用 `.venv/bin/python scripts/prepare_benchmarks.py` 重新生成。完整下载留在 `data/official/`，不提交。
 
 也可以使用 `problem_id` / `uid`、`problem` / `prompt`、`gold` / `gold_answer` / `target`。其余字段会保留为元数据。`configs/matrix.yaml` 目前只列入了 MATH-500。要跑其余评测集，把对应的数据集 YAML 加到 `datasets` 下面。
 
