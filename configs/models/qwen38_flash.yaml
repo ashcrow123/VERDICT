@@ -1,0 +1,10 @@
+name: qwen38_flash
+model: qwen3.7-flash
+base_url: https://llm-p2o88you2a8fbq3e.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+api_key_env: ALIYUN_MAAS_API_KEY
+api_key: sk-ws-H.XRHDPDM.Ec48.MEYCIQCmi5Drczy-a6F4FTttIwTUQrmEn5zjM8q_XYvS3rKx0AIhAJchD2n7g05GxFXGW8fy8l-AMeril1rlFLnAcHNBk_vX
+supports_logprobs: true
+reasoning_effort: low
+temperature: 0.7
+max_tokens: 128000
+timeout: 1200

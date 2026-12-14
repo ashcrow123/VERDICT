@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from diverge_topo.config import JudgeConfigModel
 from diverge_topo.domain.models import CallRole, DivergenceCrux, JudgeVerdict, OpinionGroup, Trajectory
-from diverge_topo.llm.structured_parser import extract_choice, extract_rationale
+from diverge_topo.llm.structured_parser import extract_choice, extract_loser_flaw, extract_rationale
 from diverge_topo.prompting import PromptStore
 
 from diverge_topo.components.divergence import strip_boxed
@@ -101,6 +101,41 @@ def _endpoint_count(llm) -> int:
         return 1
     size = len(endpoints)
     return size if size >= 2 else 1
+
+
+def _pick_third_party_agent_id(
+    llm,
+    group_u: OpinionGroup,
+    group_v: OpinionGroup,
+    all_agent_ids: tuple[int, ...],
+    seed: int,
+) -> int | None:
+    count = _endpoint_count(llm)
+    if count < 3:
+        return None
+    u_rep = _representative_id(group_u)
+    v_rep = _representative_id(group_v)
+    used: set[int] = set()
+    if u_rep is not None:
+        used.add(u_rep % count)
+    if v_rep is not None:
+        used.add(v_rep % count)
+
+    members_u = set(group_u.member_ids)
+    members_v = set(group_v.member_ids)
+    candidates = sorted(
+        aid
+        for aid in all_agent_ids
+        if aid not in members_u
+        and aid not in members_v
+        and aid % count not in used
+    )
+    if not candidates:
+        candidates = sorted(aid for aid in all_agent_ids if aid % count not in used)
+    if not candidates:
+        return None
+    pick = (group_u.group_id + group_v.group_id + seed) % len(candidates)
+    return candidates[pick]
 
 
 def _representative_id(group: OpinionGroup) -> int | None:
@@ -263,6 +298,8 @@ class AnonymousStepJudge:
         history: str = "",
         raw_step_u: str | None = None,
         raw_step_v: str | None = None,
+        all_agent_ids: tuple[int, ...] = (),
+        seed: int = 0,
     ) -> JudgeVerdict:
         """比较两组代表的分叉步。
 
@@ -275,7 +312,17 @@ class AnonymousStepJudge:
             return await self._evaluate_single(question, crux, group_u, group_v, step_u, step_v, history)
         if _same_endpoint(self.llm, group_u, group_v):
             return await self._evaluate_swap(question, crux, group_u, group_v, step_u, step_v, history)
-        return await self._evaluate_cross(question, crux, group_u, group_v, step_u, step_v, history)
+        return await self._evaluate_cross(
+            question,
+            crux,
+            group_u,
+            group_v,
+            step_u,
+            step_v,
+            history,
+            all_agent_ids=all_agent_ids,
+            seed=seed,
+        )
 
     async def _evaluate_single(
         self,
@@ -295,7 +342,7 @@ class AnonymousStepJudge:
             option_u=step_u,
             option_v=step_v,
         )
-        forward_choice, forward_reason = await self._judge_once(
+        forward_choice, forward_reason, _ = await self._judge_once(
             forward_view,
             history,
             _shared_representative_id(group_u, group_v),
@@ -318,7 +365,7 @@ class AnonymousStepJudge:
             question, crux, group_u, group_v, step_u, step_v
         )
         agent_id = _shared_representative_id(group_u, group_v)
-        (forward_choice, forward_reason), (reverse_choice, reverse_reason) = await asyncio.gather(
+        (forward_choice, forward_reason, _), (reverse_choice, reverse_reason, _) = await asyncio.gather(
             self._judge_once(forward_view, history, agent_id),
             self._judge_once(reverse_view, history, agent_id),
         )
@@ -343,6 +390,9 @@ class AnonymousStepJudge:
         step_u: str,
         step_v: str,
         history: str,
+        *,
+        all_agent_ids: tuple[int, ...] = (),
+        seed: int = 0,
     ) -> JudgeVerdict:
         u_forward_view, u_reverse_view = self._oriented_views(
             question, crux, group_u, group_v, step_u, step_v
@@ -353,10 +403,10 @@ class AnonymousStepJudge:
         u_id = _representative_id(group_u)
         v_id = _representative_id(group_v)
         (
-            (u_forward, u_forward_reason),
-            (u_reverse, u_reverse_reason),
-            (v_forward, v_forward_reason),
-            (v_reverse, v_reverse_reason),
+            (u_forward, u_forward_reason, _),
+            (u_reverse, u_reverse_reason, _),
+            (v_forward, v_forward_reason, _),
+            (v_reverse, v_reverse_reason, _),
         ) = await asyncio.gather(
             self._judge_once(u_forward_view, history, u_id),
             self._judge_once(u_reverse_view, history, u_id),
@@ -364,6 +414,39 @@ class AnonymousStepJudge:
             self._judge_once(v_reverse_view, history, v_id),
         )
         score_u, score_v, outcome = score_cross_ballots(u_forward, u_reverse, v_forward, v_reverse)
+        third_party_agent_id: int | None = None
+        third_party_forward = ""
+        third_party_reverse = ""
+        loser_flaw = ""
+        if outcome == "TIE":
+            third_party_agent_id = _pick_third_party_agent_id(
+                self.llm, group_u, group_v, all_agent_ids, seed
+            )
+            if third_party_agent_id is not None:
+                tp_forward_view, tp_reverse_view = self._oriented_views(
+                    question, crux, group_u, group_v, step_u, step_v
+                )
+                (
+                    (third_party_forward, tp_forward_reason, tp_forward_flaw),
+                    (third_party_reverse, tp_reverse_reason, tp_reverse_flaw),
+                ) = await asyncio.gather(
+                    self._judge_once(tp_forward_view, history, third_party_agent_id),
+                    self._judge_once(tp_reverse_view, history, third_party_agent_id),
+                )
+                tp_outcome = combine_choices(third_party_forward, third_party_reverse)
+                if tp_outcome == "U_WINS":
+                    score_u += 2
+                    loser_flaw = tp_forward_flaw
+                elif tp_outcome == "V_WINS":
+                    score_v += 2
+                    loser_flaw = tp_reverse_flaw
+                if score_u - score_v >= 2:
+                    outcome = "U_WINS"
+                elif score_v - score_u >= 2:
+                    outcome = "V_WINS"
+                else:
+                    outcome = "TIE"
+                    loser_flaw = ""
         rationale = _cross_rationale(
             outcome,
             u_forward,
@@ -387,9 +470,15 @@ class AnonymousStepJudge:
             v_reverse_choice=v_reverse,
             score_u=score_u,
             score_v=score_v,
+            third_party_agent_id=third_party_agent_id,
+            third_party_forward_choice=third_party_forward,
+            third_party_reverse_choice=third_party_reverse,
+            loser_flaw=loser_flaw,
         )
 
-    async def _judge_once(self, view: JudgeView, history: str, agent_id: int | None) -> tuple[str, str]:
+    async def _judge_once(
+        self, view: JudgeView, history: str, agent_id: int | None
+    ) -> tuple[str, str, str]:
         rendered = self.render(view)
         messages: list[dict[str, str]] = []
         if history and not self.config.stateless_context:
@@ -407,7 +496,7 @@ class AnonymousStepJudge:
         choice = extract_choice(response.text) or "TIE"
         if choice not in {"A", "B", "TIE"}:
             choice = "TIE"
-        return choice, extract_rationale(response.text)
+        return choice, extract_rationale(response.text), extract_loser_flaw(response.text)
 
 
 def _winner(outcome: str, group_u: OpinionGroup, group_v: OpinionGroup) -> int | None:

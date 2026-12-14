@@ -5,12 +5,32 @@ from __future__ import annotations
 import random
 import statistics
 
-from diverge_topo.components.similarity import centrality_scores
+from diverge_topo.components.similarity import centrality_scores, embedding_centrality_scores
 from diverge_topo.domain.models import Trajectory
 
 
 def _length(trajectory: Trajectory) -> int:
     return len(trajectory.reasoning_text)
+
+
+def _structure_median_key(
+    item: Trajectory, median_len: float
+) -> tuple[int, int, int, float, int]:
+    return (
+        0 if item.has_explicit_steps else 1,
+        0 if len(item.steps) >= 2 else 1,
+        0 if item.steps_contiguous else 1,
+        abs(_length(item) - median_len),
+        item.agent_id,
+    )
+
+
+def select_by_structure_and_median(
+    candidates: list[Trajectory], population: list[Trajectory]
+) -> Trajectory:
+    reference = population or candidates
+    median_len = float(statistics.median(_length(item) for item in reference))
+    return min(candidates, key=lambda item: _structure_median_key(item, median_len))
 
 
 def closest_to_median(candidates: list[Trajectory], population: list[Trajectory]) -> Trajectory:
@@ -79,6 +99,29 @@ class RandomSelector:
         return chosen, 0.0
 
 
+class EmbeddingStructureSelector:
+    def select(
+        self, members: list[Trajectory], population: list[Trajectory]
+    ) -> tuple[Trajectory, float]:
+        if len(members) == 1:
+            return members[0], 0.0
+        if len(members) == 2:
+            chosen = select_by_structure_and_median(members, population)
+            return chosen, 0.0
+        scores = embedding_centrality_scores([item.reasoning_text for item in members])
+        best = max(scores)
+        tied = [
+            item
+            for item, score in zip(members, scores, strict=True)
+            if abs(score - best) <= 1e-6
+        ]
+        if len(tied) == 1:
+            return tied[0], float(best)
+        chosen = select_by_structure_and_median(tied, population)
+        index = members.index(chosen)
+        return chosen, float(scores[index])
+
+
 class AutoSelector:
     def __init__(self, seed: int) -> None:
         self.logprob = LogProbSelector()
@@ -100,6 +143,6 @@ def build_selector(name: str, seed: int):
         return SemanticCentralitySelector()
     if name == "random":
         return RandomSelector(seed)
-    if name == "auto":
-        return AutoSelector(seed)
+    if name in {"embedding_structure", "auto"}:
+        return EmbeddingStructureSelector()
     raise KeyError(f"unknown representative selector: {name}")

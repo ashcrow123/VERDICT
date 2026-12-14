@@ -62,6 +62,88 @@ def test_semantic_pair_uses_median_length_when_similarity_ties():
     assert chosen.agent_id == 1
 
 
+def test_embedding_structure_selector_uses_centrality_only_for_three_or_more():
+    from diverge_topo.components.embeddings import set_text_embedder
+    from diverge_topo.components.representative import EmbeddingStructureSelector
+
+    calls: list[list[str]] = []
+
+    def embed(texts: list[str]):
+        calls.append(list(texts))
+        rows = []
+        for text in texts:
+            if "CENTER" in text:
+                rows.append([1.0, 1.0])
+            elif "LEFT" in text:
+                rows.append([1.0, 0.0])
+            else:
+                rows.append([0.0, 1.0])
+        return rows
+
+    def piece(agent_id: int, content: str, **flags) -> Trajectory:
+        steps = flags.pop("steps", (ReasoningStep(1, content),))
+        return Trajectory(
+            agent_id=agent_id,
+            round_idx=1,
+            steps=steps,
+            raw_answer="1",
+            canonical_answer="1",
+            raw_response=content,
+            has_explicit_steps=flags.get("has_explicit_steps", True),
+            steps_contiguous=flags.get("steps_contiguous", True),
+        )
+
+    set_text_embedder(embed)
+    try:
+        members = [
+            piece(0, "LEFT alone"),
+            piece(1, "CENTER of the group"),
+            piece(2, "RIGHT alone"),
+        ]
+        chosen, score = EmbeddingStructureSelector().select(members, members)
+        assert chosen.agent_id == 1
+        assert score > 0
+        assert len(calls) == 1
+        assert len(calls[0]) == 3
+
+        calls.clear()
+
+        def structured(agent_id: int, content: str, *, explicit: bool, n_steps: int, contiguous: bool):
+            steps = tuple(
+                ReasoningStep(index + 1, content if index == 0 else "x")
+                for index in range(n_steps)
+            )
+            return piece(
+                agent_id,
+                content,
+                steps=steps,
+                has_explicit_steps=explicit,
+                steps_contiguous=contiguous,
+            )
+
+        selector = EmbeddingStructureSelector()
+        plain = structured(0, "a" * 10, explicit=False, n_steps=1, contiguous=False)
+        rich = structured(1, "b" * 400, explicit=True, n_steps=1, contiguous=False)
+        anchor = structured(9, "a" * 10, explicit=False, n_steps=1, contiguous=False)
+        assert selector.select([plain, rich], [plain, rich, anchor])[0].agent_id == 1
+
+        one = structured(0, "a" * 10, explicit=True, n_steps=1, contiguous=True)
+        two = structured(1, "b" * 400, explicit=True, n_steps=2, contiguous=True)
+        assert selector.select([one, two], [one, two, anchor])[0].agent_id == 1
+
+        gap = structured(0, "a" * 10, explicit=True, n_steps=2, contiguous=False)
+        solid = structured(1, "b" * 400, explicit=True, n_steps=2, contiguous=True)
+        assert selector.select([gap, solid], [gap, solid, anchor])[0].agent_id == 1
+
+        short = structured(0, "a" * 10, explicit=True, n_steps=2, contiguous=True)
+        long = structured(1, "b" * 400, explicit=True, n_steps=2, contiguous=True)
+        median_anchor = structured(9, "a" * 10, explicit=True, n_steps=2, contiguous=True)
+        assert selector.select([short, long], [short, long, median_anchor])[0].agent_id == 0
+        assert calls == []
+    finally:
+        set_text_embedder(None)
+
+
 def test_directed_graph_accepts_a_star_and_rejects_a_cycle():
     graph = DirectedGraph()
     graph.add_edge(DirectedEdge(0, 1))

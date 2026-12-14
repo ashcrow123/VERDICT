@@ -5,8 +5,23 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 
+from diverge_topo.tasks.math_normalize import (
+    canonical_math_key,
+    compare_math_expressions,
+    strip_latex_text_commands,
+)
 
 _BOXED = r"\boxed{"
+
+
+def _brace_escaped(text: str, index: int) -> bool:
+    """花括号前有奇数个连续反斜杠时，不把它算进嵌套深度。"""
+    count = 0
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] == "\\":
+        count += 1
+        cursor -= 1
+    return count % 2 == 1
 
 
 def extract_boxed(text: str) -> str | None:
@@ -17,9 +32,13 @@ def extract_boxed(text: str) -> str | None:
     depth = 1
     start = cursor
     while cursor < len(text) and depth:
-        if text[cursor] == "{":
+        char = text[cursor]
+        if char in "{}" and _brace_escaped(text, cursor):
+            cursor += 1
+            continue
+        if char == "{":
             depth += 1
-        elif text[cursor] == "}":
+        elif char == "}":
             depth -= 1
             if depth == 0:
                 return text[start:cursor].strip()
@@ -117,79 +136,72 @@ def strip_math_markup(raw: str) -> str:
     return text
 
 
-def _sympify(text: str):
-    from sympy import SympifyError, sympify
-
-    candidate = text.replace("^", "**")
-    if not candidate or len(candidate) > 240:
-        return None
-    try:
-        return sympify(candidate, rational=True, evaluate=True)
-    except (SympifyError, TypeError, ValueError, SyntaxError):
-        return None
-
-
-def _exprs_equal(left, right) -> bool:
-    from sympy import N, simplify
-
-    if left is None or right is None:
-        return False
-    try:
-        diff = simplify(left - right)
-        if diff == 0 or diff.equals(0):
-            return True
-        if getattr(diff, "is_number", False):
-            value = abs(float(N(diff)))
-            scale = max(1.0, abs(float(N(right))))
-            return value <= 1e-6 * scale
-    except Exception:
-        return False
-    return False
-
-
 class AnswerEquivalenceMatcher(ABC):
+    """候选等价与终局评分的共同接口。
+
+    ``equivalent`` 只比较两个候选答案，禁止读取真值裁判或标准答案。
+    ``matches_gold`` 只用于终局评分；默认复用 ``equivalent``。
+    基准专属的真值裁判只能写在子类覆写的 ``matches_gold`` 里。
+    """
+
     @abstractmethod
     def canonicalize(self, raw: str | None) -> str | None:
         raise NotImplementedError
 
     @abstractmethod
     def equivalent(self, left: str | None, right: str | None) -> bool:
+        """比较两个候选是否等价。不得访问 ground truth。"""
         raise NotImplementedError
+
+    def matches_gold(self, prediction: str | None, gold: str | None) -> bool:
+        """终局评分：判断预测是否命中标准答案。默认调用 ``equivalent``。"""
+        return self.equivalent(prediction, gold)
+
+    def extract_answer(self, text: str) -> str | None:
+        """任务感知抽取钩子。默认返回 None，调用方回退到通用抽取。"""
+        return None
 
 
 class MathSympyMatcher(AnswerEquivalenceMatcher):
-    def canonicalize(self, raw: str | None) -> str | None:
-        if raw is None:
-            return None
-        normalized = strip_math_markup(str(raw))
-        if not normalized:
-            return None
-        expr = _sympify(normalized)
-        if expr is None:
-            return normalized
-        try:
-            from sympy import simplify
+    """MATH-500 / AIME / SmallMath。显式百分号会收成除以 100，但不做无百分号的 100 倍放缩。"""
 
-            return str(simplify(expr))
-        except Exception:
-            return normalized
+    rel_tol = 1e-6
+
+    def __init__(self, timeout_sec: float = 4.0) -> None:
+        self.timeout_sec = timeout_sec
+
+    def canonicalize(self, raw: str | None) -> str | None:
+        return canonical_math_key(raw)
 
     def equivalent(self, left: str | None, right: str | None) -> bool:
-        if left is None or right is None:
-            return False
-        canon_left = self.canonicalize(left)
-        canon_right = self.canonicalize(right)
-        if canon_left is None or canon_right is None:
-            return False
-        if canon_left == canon_right:
-            return True
-        return _exprs_equal(_sympify(canon_left), _sympify(canon_right))
+        return compare_math_expressions(
+            left,
+            right,
+            include_percentage=False,
+            rel_tol=self.rel_tol,
+            timeout_sec=self.timeout_sec,
+            enable_matrix=False,
+            enable_equations=True,
+        )
 
 
-_CHOICE_PATTERNS = (
-    re.compile(r"(?i)(?:final\s+answer|answer|option|choice)\s*(?:is|=|:)\s*\(?([A-D])\)?"),
-    re.compile(r"(?i)^\(?([A-D])\)?[.。]?$"),
+_CHOICE_PURE = re.compile(r"(?i)^(?:\(([A-E])\)|\[([A-E])\]|([A-E])[.。]?)$")
+_CHOICE_PREFIX = re.compile(r"(?i)^(?:\(([A-E])\)|\[([A-E])\]|([A-E])[.):：])\s+\S")
+_CHOICE_CONCLUSION = re.compile(
+    r"(?i)(?:final\s+answer|answer|option|choice)\s*(?:is|=|:|：)\s*\(?([A-E])\)?(?!\w)"
 )
+_CHOICE_OPTION_CORRECT = re.compile(
+    r"(?i)(?:option|choice)\s*\(?([A-E])\)?\s+(?:is\s+correct|is\s+the\s+answer)"
+)
+
+
+def _choice_group(match: re.Match[str] | None) -> str | None:
+    if match is None:
+        return None
+    for group in match.groups():
+        if group:
+            return group.upper()
+    return None
 
 
 class ChoiceMatcher(AnswerEquivalenceMatcher):
@@ -200,14 +212,21 @@ class ChoiceMatcher(AnswerEquivalenceMatcher):
         boxed = extract_boxed(text)
         if boxed is not None:
             text = boxed.strip()
-        compact = re.sub(r"\s+", " ", text).strip()
-        if re.fullmatch(r"[A-Da-d]", compact):
-            return compact.upper()
-        for pattern in _CHOICE_PATTERNS:
-            match = pattern.search(compact)
-            if match:
-                return match.group(1).upper()
-        return None
+        text = strip_latex_text_commands(text, ("text", "mathrm", "mathbf"))
+        text = text.replace("$", "").replace("**", "").replace("__", "")
+        text = re.sub(r"\s+", " ", text).strip()
+        if not text:
+            return None
+        letter = _choice_group(_CHOICE_PURE.fullmatch(text))
+        if letter:
+            return letter
+        letter = _choice_group(_CHOICE_PREFIX.match(text))
+        if letter:
+            return letter
+        letter = _choice_group(_CHOICE_CONCLUSION.search(text))
+        if letter:
+            return letter
+        return _choice_group(_CHOICE_OPTION_CORRECT.search(text))
 
     def equivalent(self, left: str | None, right: str | None) -> bool:
         canon_left = self.canonicalize(left)

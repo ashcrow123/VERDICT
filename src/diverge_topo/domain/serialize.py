@@ -17,6 +17,8 @@ def trajectory_to_dict(trajectory: Trajectory) -> dict:
         "avg_logprob": trajectory.avg_logprob,
         "raw_response": trajectory.raw_response,
         "rolled_back": trajectory.rolled_back,
+        "has_explicit_steps": trajectory.has_explicit_steps,
+        "steps_contiguous": trajectory.steps_contiguous,
     }
 
 
@@ -34,4 +36,6 @@ def trajectory_from_dict(data: dict) -> Trajectory:
         avg_logprob=data.get("avg_logprob"),
         raw_response=data.get("raw_response") or "",
         rolled_back=bool(data.get("rolled_back", False)),
+        has_explicit_steps=bool(data.get("has_explicit_steps", False)),
+        steps_contiguous=bool(data.get("steps_contiguous", False)),
     )

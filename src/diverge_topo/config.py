@@ -111,7 +111,9 @@ class ModelConfig(_Strict):
 
 class GroupingConfig(_Strict):
     enabled: bool = True
-    rep_selector: Literal["logprob", "semantic_centrality", "random", "auto"] = "auto"
+    rep_selector: Literal[
+        "embedding_structure", "semantic_centrality", "logprob", "random", "auto"
+    ] = "embedding_structure"
 
 
 class DivergenceConfig(_Strict):
@@ -144,10 +146,11 @@ class MethodConfig(_Strict):
     judge_temperature: float = 0.0
     final_readout: Literal[
         "last_winner_else_majority",
+        "verdict_then_majority",
         "majority",
         "weighted",
         "logprob_group",
-    ] = "last_winner_else_majority"
+    ] = "verdict_then_majority"
     grouping: GroupingConfig = Field(default_factory=GroupingConfig)
     divergence: DivergenceConfig = Field(default_factory=DivergenceConfig)
     judge: JudgeConfigModel = Field(default_factory=JudgeConfigModel)
@@ -178,6 +181,7 @@ class DatasetConfig(_Strict):
     sample_size: int | None = None
     sample_seed: int = 42
     initial_prompt: str | None = None
+    continue_prompt: str | None = None
 
     @model_validator(mode="after")
     def _check_stratum(self) -> DatasetConfig:

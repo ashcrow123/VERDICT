@@ -41,6 +41,14 @@ def _normalize_step(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+def _endpoint_count(llm) -> int:
+    endpoints = getattr(llm, "endpoints", None)
+    if not endpoints:
+        return 1
+    size = len(endpoints)
+    return size if size >= 2 else 1
+
+
 class CruxCache:
     """同一轮淘汰赛内的配对缓存。查询反向键时交换分叉步。"""
 
@@ -63,6 +71,7 @@ class CruxCache:
             step_u_crux=reverse.step_v_crux,
             step_v_crux=reverse.step_u_crux,
             divergence_category=reverse.divergence_category,
+            locator_agent_id=reverse.locator_agent_id,
         )
 
     def put(self, crux: DivergenceCrux) -> None:
@@ -115,6 +124,8 @@ class DivergenceLocator:
         temperature: float,
         max_tokens: int,
         cache: CruxCache | None = None,
+        all_agent_ids: tuple[int, ...] = (),
+        round_idx: int = 1,
     ) -> None:
         self.llm = llm
         self.prompts = prompts
@@ -122,6 +133,30 @@ class DivergenceLocator:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.cache = cache or CruxCache()
+        self.all_agent_ids = all_agent_ids
+        self.round_idx = round_idx
+
+    def _select_locator_agent_id(self, group_u: OpinionGroup, group_v: OpinionGroup) -> int:
+        endpoint_count = _endpoint_count(self.llm)
+        rotate = (self.round_idx + group_u.group_id + group_v.group_id) % endpoint_count
+        used = {
+            group_u.representative_id % endpoint_count,
+            group_v.representative_id % endpoint_count,
+        }
+        if endpoint_count >= 3 and self.all_agent_ids:
+            members_u = set(group_u.member_ids)
+            members_v = set(group_v.member_ids)
+            candidates = [
+                aid
+                for aid in self.all_agent_ids
+                if aid % endpoint_count not in used
+                and aid not in members_u
+                and aid not in members_v
+            ]
+            if candidates:
+                pick = (self.round_idx + group_u.group_id + group_v.group_id) % len(candidates)
+                return candidates[pick]
+        return rotate
 
     async def find(
         self,
@@ -153,6 +188,7 @@ class DivergenceLocator:
             trajectory_u=left.reasoning_text,
             trajectory_v=right.reasoning_text,
         )
+        locator_agent_id = self._select_locator_agent_id(group_u, group_v)
         messages = [{"role": "user", "content": prompt}]
         response = await self.llm.complete(
             messages,
@@ -160,7 +196,7 @@ class DivergenceLocator:
             max_tokens=self.max_tokens,
             logprobs=False,
             role=CallRole.DIVERGENCE_LOCATE,
-            agent_id=None,
+            agent_id=locator_agent_id,
         )
         try:
             data = extract_json_object(response.text)
@@ -179,13 +215,15 @@ class DivergenceLocator:
                 max_tokens=self.max_tokens,
                 logprobs=False,
                 role=CallRole.DIVERGENCE_LOCATE,
-                agent_id=None,
+                agent_id=locator_agent_id,
             )
             try:
                 data = extract_json_object(response.text)
             except JSONExtractError:
                 return lexical_divergence(group_u, group_v, left, right)
-        return self._from_payload(data, group_u, group_v, left, right)
+        return self._from_payload(
+            data, group_u, group_v, left, right, locator_agent_id=locator_agent_id
+        )
 
     def _from_payload(
         self,
@@ -194,6 +232,8 @@ class DivergenceLocator:
         group_v: OpinionGroup,
         left: Trajectory,
         right: Trajectory,
+        *,
+        locator_agent_id: int | None = None,
     ) -> DivergenceCrux:
         u_idx = _clamp_step(data.get("u_diverge_step"), len(left.steps))
         v_idx = _clamp_step(data.get("v_diverge_step"), len(right.steps))
@@ -205,13 +245,17 @@ class DivergenceLocator:
             prefix = tuple(strip_boxed(step.content) for step in left.steps[: u_idx - 1])
         u_claim = str(data.get("u_crux_claim") or "").strip()
         v_claim = str(data.get("v_crux_claim") or "").strip()
-        if not u_claim and left.steps:
-            u_claim = left.steps[u_idx - 1].content
-        if not v_claim and right.steps:
-            v_claim = right.steps[v_idx - 1].content
+        if left.steps:
+            raw_u = left.steps[u_idx - 1].content
+        else:
+            raw_u = u_claim or left.reasoning_text
+        if right.steps:
+            raw_v = right.steps[v_idx - 1].content
+        else:
+            raw_v = v_claim or right.reasoning_text
         if self.truncate_downstream:
-            step_u = strip_boxed(u_claim)
-            step_v = strip_boxed(v_claim)
+            step_u = strip_boxed(raw_u)
+            step_v = strip_boxed(raw_v)
             prefix = tuple(strip_boxed(item) for item in prefix)
         else:
             step_u = _full_visible(left)
@@ -226,6 +270,7 @@ class DivergenceLocator:
             step_u_crux=step_u,
             step_v_crux=step_v,
             divergence_category=category,
+            locator_agent_id=locator_agent_id,
         )
 
 

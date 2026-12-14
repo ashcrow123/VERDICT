@@ -18,5 +18,7 @@ build/
 *.jsonl.bak
 .coverage
 htmlcov/
-编程规划.md
+*.md
+!/README.md
+!/README.zh-CN.md
 data/official/

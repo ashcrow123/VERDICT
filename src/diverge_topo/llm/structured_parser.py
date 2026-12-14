@@ -76,3 +76,11 @@ def extract_rationale(text: str) -> str:
     except JSONExtractError:
         return ""
     return str(data.get("rationale", "")).strip()
+
+
+def extract_loser_flaw(text: str) -> str:
+    try:
+        data = extract_json_object(text)
+    except JSONExtractError:
+        return ""
+    return str(data.get("loser_flaw", "")).strip()

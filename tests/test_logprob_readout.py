@@ -1,4 +1,4 @@
-"""意见无法统一时，按 exp(平均对数概率) 的组权重做终局读出。"""
+"""保留的 logprob_group 终局读出。主方法默认已改为 verdict_then_majority。"""
 
 import math
 import random
@@ -121,7 +121,8 @@ def test_smaller_group_with_higher_logprob_mass_wins(prompts, stop_reason):
     assert {"group_id", "canonical_answer", "weight", "representative_id", "size"} <= set(groups[1])
 
 
-def test_missing_logprob_contributes_zero_weight(prompts):
+def test_partial_missing_logprob_falls_back_to_majority(prompts):
+    """任一投票人缺少 logprob 时整组退回多数，不再把缺失端点的权重清成 0。"""
     protocol = _protocol(prompts)
     trajectories = [
         _traj(0, "1", 0.0, "solo"),
@@ -130,11 +131,10 @@ def test_missing_logprob_contributes_zero_weight(prompts):
         _traj(3, "7", -1.0, "weak"),
     ]
     decision = _read(protocol, trajectories, "tie", "partial")
-    assert decision.answer == "1"
-    assert decision.readout["mode"] == "logprob_group"
-    rows = {row["canonical_answer"]: row for row in decision.readout["groups"]}
-    assert rows["1"]["weight"] == pytest.approx(1.0)
-    assert rows["7"]["weight"] == pytest.approx(math.exp(-1.0))
+    assert decision.answer == "7"
+    assert decision.readout["mode"] == "majority_no_logprob"
+    assert decision.readout["tied"] is False
+    assert decision.representative_id in {1, 2, 3}
 
 
 def test_equal_weights_repeat_for_the_same_seed_and_problem(prompts):
@@ -454,7 +454,10 @@ async def test_last_winner_episode_keeps_majority_on_tie_and_champion_at_max_rou
     assert weighed.final_representative_id == 1
     representative = next(item for item in weighed.final_trajectories if item["agent_id"] == 1)
     assert weighed.final_steps == representative["steps"]
-    assert weighed.final_steps[1]["content"] == "WRONG_STEP"
+    contents = [step["content"] for step in weighed.final_steps]
+    assert contents[:2] == ["shared start", "CORRECT_STEP"]
+    assert "WRONG_STEP" in contents
+    assert representative["canonical_answer"] == "7"
 
 
 @pytest.mark.asyncio
@@ -547,15 +550,20 @@ def test_old_episode_dict_still_loads_and_new_fields_roundtrip():
     assert "unused_future_field" not in fresh.to_dict()
 
 
-def test_method_default_stays_last_winner_and_only_paper_configs_opt_in():
-    assert MethodConfig(method_name="cot_single").final_readout == "last_winner_else_majority"
+def test_method_default_and_paper_configs_use_verdict_then_majority():
+    assert MethodConfig(method_name="cot_single").final_readout == "verdict_then_majority"
     root = project_root()
     base = root / "configs/base.yaml"
     model = root / "configs/models/gpt41_mini.yaml"
     dataset = root / "configs/datasets/math500.yaml"
     for relative in PAPER_CONFIGS:
         experiment = load_experiment(base, root / relative, model, dataset)
-        assert experiment.method.final_readout == "logprob_group", relative
+        assert experiment.method.final_readout == "verdict_then_majority", relative
+        assert experiment.method.grouping.rep_selector == "embedding_structure", relative
+        if relative.endswith("abl_no_grouping.yaml"):
+            assert experiment.method.grouping.enabled is False, relative
+        else:
+            assert experiment.method.grouping.enabled is True, relative
     for relative in BASELINE_CONFIGS:
         experiment = load_experiment(base, root / relative, model, dataset)
         assert experiment.method.final_readout != "logprob_group", relative

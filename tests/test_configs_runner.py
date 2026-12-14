@@ -44,7 +44,7 @@ def test_all_declared_configs_validate():
     ]
     assert pool.model.max_tokens == 128000
     assert pool.model.timeout == 1200
-    assert all(item.supports_logprobs for item in pool.model.endpoints())
+    assert all(not item.supports_logprobs for item in pool.model.endpoints())
     assert all(item.api_key is None for item in pool.model.endpoints())
     private_pool = root / "configs/models/heterogeneous_pool.yaml"
     if private_pool.is_file():

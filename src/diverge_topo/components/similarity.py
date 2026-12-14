@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import logging
+import warnings
+
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+
+from diverge_topo.components.embeddings import embed_texts
+
+_logger = logging.getLogger(__name__)
 
 
 def _clean(texts: list[str]) -> list[str]:
@@ -49,6 +56,32 @@ def centrality_scores(texts: list[str]) -> list[float]:
     matrix = cosine_matrix(texts)
     scores: list[float] = []
     size = len(texts)
+    for index in range(size):
+        scores.append(float((matrix[index].sum() - matrix[index, index]) / (size - 1)))
+    return scores
+
+
+def embedding_centrality_scores(texts: list[str]) -> list[float]:
+    if not texts:
+        return []
+    if len(texts) == 1:
+        return [1.0]
+    try:
+        vectors = np.asarray(embed_texts(texts), dtype=np.float64)
+    except RuntimeError as exc:
+        warnings.warn(
+            f"嵌入中心度失败，回退字符 TF-IDF：{exc}",
+            category=RuntimeWarning,
+            stacklevel=2,
+        )
+        _logger.warning("embedding_centrality_scores fallback to TF-IDF: %s", exc)
+        return centrality_scores(texts)
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    norms = np.where(norms > 0.0, norms, 1.0)
+    unit = vectors / norms
+    matrix = unit @ unit.T
+    size = len(texts)
+    scores: list[float] = []
     for index in range(size):
         scores.append(float((matrix[index].sum() - matrix[index, index]) / (size - 1)))
     return scores

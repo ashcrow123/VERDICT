@@ -32,6 +32,8 @@ class Trajectory:
     avg_logprob: float | None = None
     raw_response: str = ""
     rolled_back: bool = False
+    has_explicit_steps: bool = False
+    steps_contiguous: bool = False
 
     @property
     def reasoning_text(self) -> str:
@@ -63,6 +65,7 @@ class DivergenceCrux:
     step_u_crux: str
     step_v_crux: str
     divergence_category: str = ""
+    locator_agent_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,10 @@ class JudgeVerdict:
     v_reverse_choice: str = ""
     score_u: int = 0
     score_v: int = 0
+    third_party_agent_id: int | None = None
+    third_party_forward_choice: str = ""
+    third_party_reverse_choice: str = ""
+    loser_flaw: str = ""
 
 
 @dataclass(frozen=True)
@@ -97,6 +104,7 @@ class CorrectionPacket:
     verified_crux_step: str
     rationale: str
     unmasked_winner_suffix: str = ""
+    loser_error_note: str = ""
 
     @property
     def payload_text(self) -> str:
@@ -108,6 +116,8 @@ class CorrectionPacket:
             f"{prefix_str}\nStep {next_idx} (Verified): {self.verified_crux_step}\n"
             f"Note: {self.rationale}"
         )
+        if self.loser_error_note:
+            body = f"{body}\nAvoid previous flaw: {self.loser_error_note}"
         return body.strip()
 
     def transmission_text(self) -> str:

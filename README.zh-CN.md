@@ -22,7 +22,7 @@ uv sync
 
 | 部分 | 默认文件 | 作用 |
 | --- | --- | --- |
-| 运行参数 | `configs/base.yaml` | 随机种子、并发、重试、缓存，以及 DyTopo 的向量接口 |
+| 运行参数 | `configs/base.yaml` | 随机种子、并发、重试、缓存，以及 DyTopo 与主方法选代表共用的向量接口 |
 | 方法 | `configs/methods/diverge_topo.yaml` | 智能体数量、轮数上限、裁判和终局读出 |
 | 模型 | `configs/models/gpt41_mini.yaml` | 单个端点，或一组端点 |
 | 数据集 | `configs/datasets/math500.yaml` | JSONL 路径和答案匹配器 |
@@ -31,7 +31,7 @@ uv sync
 
 ```bash
 export OPENAI_API_KEY=...
-export DASHSCOPE_API_KEY=...      # 只有 DyTopo 的向量调用会读它
+export DASHSCOPE_API_KEY=...      # DyTopo，以及 3 人及以上同组选代表
 export ALIYUN_MAAS_API_KEY=...    # 混合池示例里的前三个端点
 export TENCENT_MAAS_API_KEY=...   # 混合池示例里的 hy4-flash
 ```
@@ -58,7 +58,7 @@ diverge-topo run --model configs/models/heterogeneous_pool.yaml
 
 ### DyTopo 的向量接口
 
-只有 DyTopo 会调用文本向量。`configs/base.yaml` 把它指到阿里云百炼：
+DyTopo 和主方法共用这一文本向量。DyTopo 用它连接 query 与 key。主方法在 3 人及以上的同组里用它选代表。`configs/base.yaml` 把它指到阿里云百炼：
 
 - 模型 `qwen3.7-text-embedding`
 - `https://dashscope.aliyuncs.com/compatible-mode/v1`
@@ -110,7 +110,7 @@ logs/<run>.failures.jsonl
 logs/<run>.meta.json
 ```
 
-主方法用 4 个智能体，最多 5 轮。答案按规范化形式分组，每组选出一名代表。代表对原始分叉步骤做换序盲判。失败方从已核对前缀续写。若新轨迹与题干矛盾，或写不出答案，则回滚。
+主方法用 4 个智能体，最多 5 轮。答案按规范化形式分组，每组选出一名代表。代表对原始分叉步骤做换序盲判。失败方从已核对前缀续写。
 
 每道完成的题都有 `stop_reason`：
 
@@ -121,7 +121,7 @@ logs/<run>.meta.json
 | `veto_stalemate` | 剩下的对阵都已被否决 |
 | `max_rounds` | 达到轮数上限 |
 
-除 `consensus` 外，`readout.mode` 记录最终答案如何选出。`logprob_group` 用 `exp(平均对数概率)` 给智能体加权。
+除 `consensus` 外，`readout.mode` 记录最终答案如何选出。代表用嵌入中心度加结构规则选出；终局先看匿名裁决净胜分，再多数表决。续写拒答分 5 类，其中 3 类硬否决、2 类软撤销。
 
 ## 基线
 

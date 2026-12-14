@@ -3,7 +3,15 @@ import json
 
 import pytest
 
-from diverge_topo.components.divergence import CruxCache, lexical_divergence, orient_crux, strip_boxed
+from diverge_topo.components.divergence import (
+    CruxCache,
+    DivergenceLocator,
+    lexical_divergence,
+    orient_crux,
+    strip_boxed,
+)
+from diverge_topo.protocols.diverge_topo_proto import DivergeTopoProtocol
+from tests.helpers import judge_json, locate_json, make_protocol, method, problem
 from diverge_topo.components.judge import (
     AnonymousStepJudge,
     BlindContextError,
@@ -647,3 +655,315 @@ async def test_scheduler_prompts_use_original_steps_not_rewritten_claims(prompts
     assert "REWRITTEN_V_CLAIM" in fallback_text
     assert "ORIGINAL_U_STEP" not in fallback_text
     assert "ORIGINAL_V_STEP" not in fallback_text
+
+
+def _third_party_client(third_forward: str, third_reverse: str, flaw: str):
+    def handler(messages, role, agent_id):
+        del role
+        prompt = messages[-1]["content"]
+        option_a = between(prompt, "Option A:", "Option B:")
+        if agent_id not in {0, 1}:
+            if STEP_U in option_a and STEP_V not in option_a:
+                choice = third_forward
+            elif STEP_V in option_a and STEP_U not in option_a:
+                choice = third_reverse
+            else:
+                raise AssertionError(option_a)
+            return json.dumps(
+                {"choice": choice, "rationale": "third party", "loser_flaw": flaw}
+            )
+        own = STEP_U if agent_id == 0 else STEP_V
+        other = STEP_V if agent_id == 0 else STEP_U
+        if own in option_a and other not in option_a:
+            choice = "A"
+        elif other in option_a and own not in option_a:
+            choice = "B"
+        else:
+            raise AssertionError(option_a)
+        return _choice_json(choice)
+
+    return _set_endpoints(MockLLMClient(handler), 4)
+
+
+@pytest.mark.asyncio
+async def test_cross_tie_asks_a_non_author_third_party_twice(prompts):
+    group_u, group_v = _pair(0, 1)
+    llm = _third_party_client("A", "B", "v drifted")
+    verdict = await _make_judge(llm, prompts).evaluate(
+        "Which continuation is valid?",
+        _claim_crux(),
+        group_u,
+        group_v,
+        raw_step_u=STEP_U,
+        raw_step_v=STEP_V,
+        all_agent_ids=(0, 1, 2, 3),
+        seed=0,
+    )
+    calls = _judge_calls(llm)
+    third_calls = [call for call in calls if call["agent_id"] == 3]
+    assert len(calls) == 6
+    assert len(third_calls) == 2
+    assert verdict.third_party_agent_id == 3
+    assert verdict.third_party_agent_id % 4 not in {0, 1}
+    assert verdict.third_party_forward_choice == "A"
+    assert verdict.third_party_reverse_choice == "B"
+    assert verdict.score_u == 3
+    assert verdict.score_v == 1
+    assert verdict.outcome == "U_WINS"
+    assert verdict.loser_flaw == "v drifted"
+    for call in calls:
+        text = call["messages"][-1]["content"]
+        assert "REWRITTEN_U_CLAIM" not in text
+        assert STEP_U in text and STEP_V in text
+    _assert_blind_prompts(calls)
+
+
+@pytest.mark.asyncio
+async def test_third_party_tie_stays_tie_without_a_wider_window(prompts):
+    group_u, group_v = _pair(0, 1)
+    llm = _third_party_client("A", "A", "should be dropped")
+    verdict = await _make_judge(llm, prompts).evaluate(
+        "Which continuation is valid?",
+        _claim_crux(),
+        group_u,
+        group_v,
+        raw_step_u=STEP_U,
+        raw_step_v=STEP_V,
+        all_agent_ids=(0, 1, 2, 3),
+        seed=0,
+    )
+    calls = _judge_calls(llm)
+    assert len(calls) == 6
+    assert verdict.outcome == "TIE"
+    assert verdict.score_u == 1
+    assert verdict.score_v == 1
+    assert verdict.loser_flaw == ""
+    assert verdict.third_party_agent_id == 3
+    for call in calls:
+        text = call["messages"][-1]["content"]
+        assert "DOWNSTREAM_WINDOW" not in text
+        assert text.count(STEP_U) >= 1
+        assert text.count(STEP_V) >= 1
+
+
+def _locate_payload() -> str:
+    return json.dumps(
+        {
+            "u_diverge_step": 1,
+            "v_diverge_step": 1,
+            "consensus_summary_steps": ["shared"],
+            "u_crux_claim": "u",
+            "v_crux_claim": "v",
+            "divergence_type": "calculation_error",
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_locator_prefers_a_third_party_and_otherwise_rotates(prompts):
+    async def located(endpoints: tuple[int, ...], round_idx: int) -> int | None:
+        seen: list[int | None] = []
+
+        def handler(messages, role, agent_id):
+            del messages, role
+            seen.append(agent_id)
+            return _locate_payload()
+
+        llm = _set_endpoints(MockLLMClient(handler), len(endpoints))
+        llm.endpoints = endpoints
+        locator = DivergenceLocator(
+            llm,
+            prompts,
+            truncate_downstream=True,
+            temperature=0.0,
+            max_tokens=64,
+            all_agent_ids=endpoints,
+            round_idx=round_idx,
+        )
+        await locator.find(
+            "Which continuation is valid?",
+            _group(1, 0, "a"),
+            _group(2, 1, "b"),
+            {0: _traj(0, ["alpha"]), 1: _traj(1, ["beta"])},
+        )
+        assert seen
+        return seen[0]
+
+    third = await located((0, 1, 2, 3), 1)
+    assert third == 2
+    assert third is not None
+    assert third % 4 not in {0, 1}
+    first = await located((0, 1), 1)
+    second = await located((0, 1), 2)
+    assert first == 0
+    assert second == 1
+    assert first is not None and second is not None
+
+
+def _scripted_verdict(outcome: str, winner: int | None, rationale: str, flaw: str) -> JudgeVerdict:
+    return JudgeVerdict(outcome, winner, rationale, "A", "B", loser_flaw=flaw)
+
+
+class _TableJudge:
+    def __init__(self, table: dict[tuple[int, int], JudgeVerdict]) -> None:
+        self.table = table
+        self.calls: list[tuple[int, int]] = []
+
+    async def evaluate(self, question, crux, group_u, group_v, **kwargs):
+        del question, crux, kwargs
+        pair = (group_u.group_id, group_v.group_id)
+        self.calls.append(pair)
+        return self.table[pair]
+
+
+class _QuietLocator:
+    truncate_downstream = False
+
+    async def find(self, question, group_u, group_v, trajectories):
+        del question, trajectories
+        return DivergenceCrux(
+            group_u.group_id,
+            group_v.group_id,
+            ("prefix",),
+            1,
+            1,
+            "u-step",
+            "v-step",
+            "calculation_error",
+        )
+
+
+def _sized(group_id: int, members: tuple[int, ...], score: float) -> OpinionGroup:
+    return OpinionGroup(group_id, f"answer-{group_id}", members, members[0], score)
+
+
+@pytest.mark.asyncio
+async def test_tournament_orders_by_headcount_not_selection_score():
+    big = _sized(1, (0, 1, 2), 0.1)
+    mid = _sized(2, (3, 4), 9.0)
+    small = _sized(3, (5,), 8.0)
+    judge = _TableJudge(
+        {
+            (1, 2): _scripted_verdict("U_WINS", 1, "big-mid", "mid-flaw"),
+            (1, 3): _scripted_verdict("U_WINS", 1, "big-small", "small-flaw"),
+        }
+    )
+    result = await TournamentScheduler(_QuietLocator(), judge, seed=0, round_idx=1).run(
+        "q",
+        [small, mid, big],
+        {},
+    )
+    assert judge.calls == [(1, 2), (1, 3)]
+    assert result.winner_group is not None
+    assert result.winner_group.group_id == 1
+    assert {edge.group_target for edge in result.edges} == {2, 3}
+
+
+@pytest.mark.asyncio
+async def test_champion_change_replays_unplayed_losers_and_keeps_direct_reasons():
+    big = _sized(1, (0, 1, 2), 0.1)
+    mid = _sized(2, (3, 4), 9.0)
+    small = _sized(3, (5,), 8.0)
+    judge = _TableJudge(
+        {
+            (1, 2): _scripted_verdict("V_WINS", 2, "from-big-mid", "flaw-big-mid"),
+            (2, 3): _scripted_verdict("V_WINS", 3, "from-mid-small", "flaw-mid-small"),
+            (3, 1): _scripted_verdict("U_WINS", 3, "from-rematch", "flaw-rematch"),
+        }
+    )
+    result = await TournamentScheduler(_QuietLocator(), judge, seed=0, round_idx=1).run(
+        "q",
+        [big, mid, small],
+        {},
+    )
+    assert (3, 1) in judge.calls
+    assert result.winner_group is not None
+    assert result.winner_group.group_id == 3
+    assert {edge.group_target for edge in result.edges} == {1, 2}
+    assert result.rationale_for(1) == "from-rematch"
+    assert result.loser_flaw_for(1) == "flaw-rematch"
+    assert result.rationale_for(2) == "from-mid-small"
+    assert result.loser_flaw_for(2) == "flaw-mid-small"
+    assert result.rationale_for(1) != "from-big-mid"
+    assert result.loser_flaw_for(2) != "flaw-big-mid"
+
+    tied = _TableJudge(
+        {
+            (1, 2): _scripted_verdict("V_WINS", 2, "from-big-mid", "flaw-big-mid"),
+            (2, 3): _scripted_verdict("V_WINS", 3, "from-mid-small", "flaw-mid-small"),
+            (3, 1): _scripted_verdict("TIE", None, "rematch-tie", "tie-flaw"),
+        }
+    )
+    tied_result = await TournamentScheduler(_QuietLocator(), tied, seed=0, round_idx=1).run(
+        "q",
+        [big, mid, small],
+        {},
+    )
+    assert (3, 1) in tied.calls
+    assert all(edge.group_target != 1 for edge in tied_result.edges)
+    assert {edge.group_target for edge in tied_result.edges} == {2}
+    assert tied_result.rationale_for(2) == "from-mid-small"
+    assert tied_result.loser_flaw_for(2) == "flaw-mid-small"
+
+
+@pytest.mark.asyncio
+async def test_abl_no_truncate_exposes_downstream_without_leaking_the_packet(prompts):
+    def long_solution(step_two: str, later: str, answer: str) -> str:
+        return (
+            f"[Step 1] shared start\n[Step 2] {step_two}\n[Step 3] {later}\n\\boxed{{{answer}}}"
+        )
+
+    def handler(messages, role, agent_id):
+        prompt = messages[-1]["content"]
+        if role == CallRole.INITIAL_ROLLOUT:
+            if agent_id == 0:
+                return long_solution("CORRECT_STEP", "LATER_WIN", "42")
+            return long_solution("WRONG_STEP", "LATER_LOSE", "7")
+        if role == CallRole.DIVERGENCE_LOCATE:
+            return locate_json(prompt)
+        if role == CallRole.ANONYMOUS_JUDGE:
+            return judge_json(prompt, "correct_step")
+        if role == CallRole.BREAKPOINT_CONTINUE:
+            return "[Step 4] tail\n\\boxed{42}"
+        raise AssertionError(role)
+
+    async def run(mask: bool):
+        client = MockLLMClient(handler)
+        protocol = make_protocol(
+            DivergeTopoProtocol,
+            client,
+            prompts,
+            method(
+                num_agents=2,
+                max_rounds=1,
+                divergence={"truncate_downstream": False},
+                rollout={"mask_winner_suffix_and_answer": mask},
+            ),
+        )
+        episode = await protocol.run(problem("42"))
+        return client, episode
+
+    masked, episode = await run(True)
+    assert episode.error is None or episode.error == ""
+    judge_calls = [call for call in masked.calls if call["role"] == CallRole.ANONYMOUS_JUDGE]
+    assert judge_calls
+    for call in judge_calls:
+        text = call["messages"][-1]["content"]
+        assert "LATER_WIN" in text
+        assert "LATER_LOSE" in text
+        assert r"\boxed" not in text
+    continues = [call for call in masked.calls if call["role"] == CallRole.BREAKPOINT_CONTINUE]
+    assert continues
+    packet = continues[0]["messages"][-1]["content"]
+    assert "CORRECT_STEP" in packet
+    assert "LATER_WIN" not in packet
+    assert r"\boxed{42}" not in packet
+
+    opened, _ = await run(False)
+    opened_packet = next(
+        call["messages"][-1]["content"]
+        for call in opened.calls
+        if call["role"] == CallRole.BREAKPOINT_CONTINUE
+    )
+    assert "LATER_WIN" in opened_packet
+    assert r"\boxed{42}" in opened_packet

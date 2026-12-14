@@ -315,6 +315,7 @@ class ReConcileProtocol(StaticGraphMADProtocol):
                     trajectory.agent_id,
                     round_idx + 1,
                     response.avg_logprob,
+                    self.matcher,
                 ),
                 self.matcher,
             )

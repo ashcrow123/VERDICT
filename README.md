@@ -22,7 +22,7 @@ A run is four YAML files.
 
 | Piece | Default | Role |
 | --- | --- | --- |
-| Runtime | `configs/base.yaml` | Seed, concurrency, retries, caches, and the DyTopo embedding endpoint |
+| Runtime | `configs/base.yaml` | Seed, concurrency, retries, caches, and the embedding endpoint shared by DyTopo and representative election |
 | Method | `configs/methods/diverge_topo.yaml` | Agent count, round limit, judge, and readout |
 | Model | `configs/models/gpt41_mini.yaml` | One endpoint, or a list of endpoints |
 | Dataset | `configs/datasets/math500.yaml` | JSONL path and answer matcher |
@@ -31,7 +31,7 @@ Put API keys in environment variables named by `api_key_env`. Do not write keys 
 
 ```bash
 export OPENAI_API_KEY=...
-export DASHSCOPE_API_KEY=...      # only DyTopo embedding calls this
+export DASHSCOPE_API_KEY=...      # DyTopo, and representative election for groups of 3+
 export ALIYUN_MAAS_API_KEY=...    # the first three endpoints in the pool example
 export TENCENT_MAAS_API_KEY=...   # hy4-flash in the pool example
 ```
@@ -58,7 +58,7 @@ diverge-topo run --model configs/models/heterogeneous_pool.yaml
 
 ### DyTopo embeddings
 
-Only DyTopo calls a text embedding model. `configs/base.yaml` sends those calls to Alibaba Cloud Model Studio:
+DyTopo and the main method share this text-embedding endpoint. DyTopo uses it for query–key edges. The main method uses it when a group of three or more agents elects a representative. `configs/base.yaml` sends those calls to Alibaba Cloud Model Studio:
 
 - model `qwen3.7-text-embedding`
 - `https://dashscope.aliyuncs.com/compatible-mode/v1`
@@ -110,7 +110,7 @@ logs/<run>.failures.jsonl
 logs/<run>.meta.json
 ```
 
-The main method samples 4 agents for up to 5 rounds. Answers are grouped by canonical form. One representative is chosen inside each group. Representatives judge the raw divergent step, swapping order. Losers continue from the verified prefix. If the new trace contradicts the question or drops the answer, that trace is rolled back.
+The main method samples 4 agents for up to 5 rounds. Answers are grouped by canonical form. One representative is chosen inside each group. Representatives judge the raw divergent step, swapping order. Losers continue from the verified prefix.
 
 `stop_reason` on each finished problem is one of:
 
@@ -121,7 +121,7 @@ The main method samples 4 agents for up to 5 rounds. Answers are grouped by cano
 | `veto_stalemate` | Remaining pairs were already vetoed |
 | `max_rounds` | The round limit was reached |
 
-When the reason is not `consensus`, `readout.mode` records how the reported answer was chosen. `logprob_group` weights agents by `exp(avg_logprob)`.
+When the reason is not `consensus`, `readout.mode` records how the reported answer was chosen. Representatives are picked by embedding centrality plus structural rules, and the final answer follows anonymous verdict net scores before a majority vote. A continuation can refuse in five ways: three hard vetoes and two soft rollbacks.
 
 ## Baselines
 

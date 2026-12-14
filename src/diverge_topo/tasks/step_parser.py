@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import string
+from dataclasses import dataclass
 
 from diverge_topo.domain.models import ReasoningStep, Trajectory
 from diverge_topo.tasks.answer_matcher import AnswerEquivalenceMatcher, extract_boxed
@@ -21,17 +23,58 @@ _CONTRADICTION_RE = re.compile(
     r"\[CONTRADICTION_DETECTED\]\s*:?\s*(.*)",
     flags=re.IGNORECASE | re.DOTALL,
 )
+_REFUSE_CODE_RE = re.compile(
+    r"\[REFUSE_REASON_CODE\]\s*:?\s*(\S+)",
+    flags=re.IGNORECASE,
+)
+_REFUSE_DETAIL_RE = re.compile(
+    r"\[REFUSE_DETAIL\]\s*:?\s*(.+?)(?=\n\s*\[|\Z)",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+
+HARD_VETO_CODES = frozenset({"CONSTRAINT_VIOLATION", "LOGICAL_CONTRADICTION", "PREMISE_DISTORTION"})
+SOFT_ROLLBACK_CODES = frozenset({"STEP_GAP_OR_AMBIGUOUS", "ALTERNATIVE_PREFERENCE"})
+ALL_REFUSAL_CODES = HARD_VETO_CODES | SOFT_ROLLBACK_CODES
 
 
-def extract_raw_answer(text: str) -> str | None:
+@dataclass(frozen=True)
+class RefusalReport:
+    code: str
+    detail: str
+    is_hard_veto: bool
+
+
+_TRAILING_ANSWER_PUNCT = ".,;:!?。，；：！？"
+
+
+def _is_final_answer_match(match: re.Match[str]) -> bool:
+    prefix = match.group(0)[: match.start(1) - match.start(0)]
+    return prefix.lstrip().lower().startswith("final")
+
+
+def _clean_answer_line(fragment: str) -> str | None:
+    line = fragment.strip().splitlines()[0]
+    line = line.replace("**", "").strip().rstrip(_TRAILING_ANSWER_PUNCT).strip()
+    return line or None
+
+
+def extract_raw_answer(
+    text: str,
+    matcher: AnswerEquivalenceMatcher | None = None,
+) -> str | None:
+    if matcher is not None:
+        extracted = matcher.extract_answer(text)
+        if extracted:
+            return extracted
     boxed = extract_boxed(text)
     if boxed:
         return boxed.strip() or None
-    match = _ANSWER_RE.search(text)
-    if not match:
+    matches = list(_ANSWER_RE.finditer(text))
+    if not matches:
         return None
-    line = match.group(1).strip().splitlines()[0].strip().strip(" .")
-    return line or None
+    final_matches = [item for item in matches if _is_final_answer_match(item)]
+    chosen = final_matches[-1] if final_matches else matches[-1]
+    return _clean_answer_line(chosen.group(1))
 
 
 def parse_steps(text: str) -> tuple[ReasoningStep, ...]:
@@ -61,21 +104,92 @@ def parse_steps(text: str) -> tuple[ReasoningStep, ...]:
     )
 
 
+def _paragraph_steps(text: str) -> tuple[ReasoningStep, ...]:
+    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
+    kept: list[str] = []
+    for paragraph in paragraphs:
+        if extract_boxed(paragraph) and len(paragraph) < 80:
+            continue
+        if _ANSWER_RE.fullmatch(paragraph):
+            continue
+        if paragraph.upper().startswith("[CONTRADICTION_DETECTED]"):
+            continue
+        kept.append(paragraph)
+    if not kept and text.strip():
+        kept = [text.strip()]
+    return tuple(
+        ReasoningStep(step_idx=index + 1, content=content) for index, content in enumerate(kept)
+    )
+
+
+def parse_steps_with_meta(text: str) -> tuple[tuple[ReasoningStep, ...], bool, bool]:
+    matches = list(_STEP_RE.finditer(text))
+    if matches:
+        raw_indices: list[int] = []
+        contents: list[str] = []
+        for match in matches:
+            content = match.group(2).strip()
+            if content:
+                raw_indices.append(int(match.group(1)))
+                contents.append(content)
+        if contents:
+            steps_contiguous = raw_indices == list(range(1, len(raw_indices) + 1))
+            steps = tuple(
+                ReasoningStep(step_idx=index + 1, content=content)
+                for index, content in enumerate(contents)
+            )
+            return steps, True, steps_contiguous
+    return _paragraph_steps(text), False, False
+
+
+def _detail_significant_len(detail: str) -> int:
+    return sum(
+        1
+        for ch in detail
+        if not ch.isspace() and ch not in string.punctuation
+    )
+
+
+def parse_refusal(text: str) -> RefusalReport | None:
+    code_match = _REFUSE_CODE_RE.search(text)
+    detail_match = _REFUSE_DETAIL_RE.search(text)
+    if code_match:
+        code = code_match.group(1).strip().upper()
+        detail = detail_match.group(1).strip() if detail_match else ""
+        is_hard_veto = (
+            code in HARD_VETO_CODES and _detail_significant_len(detail) >= 8
+        )
+        return RefusalReport(code=code, detail=detail, is_hard_veto=is_hard_veto)
+
+    contradiction = _CONTRADICTION_RE.search(text)
+    if contradiction:
+        detail = contradiction.group(1).strip()
+        code = "LOGICAL_CONTRADICTION"
+        is_hard_veto = _detail_significant_len(detail) >= 8
+        return RefusalReport(code=code, detail=detail, is_hard_veto=is_hard_veto)
+
+    return None
+
+
 def parse_model_output(
     text: str,
     agent_id: int,
     round_idx: int,
     avg_logprob: float | None,
+    matcher: AnswerEquivalenceMatcher | None = None,
 ) -> Trajectory:
+    steps, has_explicit_steps, steps_contiguous = parse_steps_with_meta(text)
     return Trajectory(
         agent_id=agent_id,
         round_idx=round_idx,
-        steps=parse_steps(text),
-        raw_answer=extract_raw_answer(text),
+        steps=steps,
+        raw_answer=extract_raw_answer(text, matcher),
         canonical_answer=None,
         avg_logprob=avg_logprob,
         raw_response=text,
         rolled_back=False,
+        has_explicit_steps=has_explicit_steps,
+        steps_contiguous=steps_contiguous,
     )
 
 

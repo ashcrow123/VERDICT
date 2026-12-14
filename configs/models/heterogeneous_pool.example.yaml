@@ -3,7 +3,8 @@
 # 密钥放在 api_key_env 对应的环境变量里，也可以在端点上写 api_key，不要把密钥提交进仓库。
 # 编号为 i 的智能体调用第 i % 端点数 个端点。没有智能体编号的调用使用第一个端点。
 name: heterogeneous_pool
-supports_logprobs: true
+# 主方法已不再请求 logprobs。
+supports_logprobs: false
 temperature: 0.7
 max_tokens: 128000
 timeout: 1200
@@ -12,23 +13,23 @@ agents:
     model: qwen3.7-flash
     base_url: https://YOUR_ALIYUN_MAAS_HOST/compatible-mode/v1
     api_key_env: ALIYUN_MAAS_API_KEY
-    supports_logprobs: true
+    supports_logprobs: false
     reasoning_effort: low
   - name: step37_flash
     model: stepfun/step-3.7-flash
     base_url: https://YOUR_ALIYUN_MAAS_HOST/compatible-mode/v1
     api_key_env: ALIYUN_MAAS_API_KEY
-    supports_logprobs: true
+    supports_logprobs: false
     reasoning_effort: low
   - name: glm53_flash
     model: ZHIPU/GLM-5.3-Flash
     base_url: https://YOUR_ALIYUN_MAAS_HOST/compatible-mode/v1
     api_key_env: ALIYUN_MAAS_API_KEY
-    supports_logprobs: true
+    supports_logprobs: false
     reasoning_effort: low
   - name: hy4_flash
     model: hy4-flash
     base_url: https://YOUR_TENCENT_TOKENHUB_HOST/v1
     api_key_env: TENCENT_MAAS_API_KEY
-    supports_logprobs: true
+    supports_logprobs: false
     reasoning_effort: low

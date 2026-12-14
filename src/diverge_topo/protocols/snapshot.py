@@ -34,7 +34,7 @@ def make_snapshot(
                 "representative_id": group.representative_id,
                 "selection_score": group.selection_score,
                 "matches_gold": bool(group.canonical_answer)
-                and matcher.equivalent(group.canonical_answer, gold_answer),
+                and matcher.matches_gold(group.canonical_answer, gold_answer),
             }
         )
     gold_ids = {row["group_id"] for row in group_rows if row["matches_gold"]}
@@ -56,6 +56,10 @@ def make_snapshot(
                 "v_reverse_choice": match.verdict.v_reverse_choice,
                 "score_u": match.verdict.score_u,
                 "score_v": match.verdict.score_v,
+                "third_party_agent_id": match.verdict.third_party_agent_id,
+                "third_party_forward_choice": match.verdict.third_party_forward_choice,
+                "third_party_reverse_choice": match.verdict.third_party_reverse_choice,
+                "loser_flaw": match.verdict.loser_flaw,
                 "gold_in_pair": match.group_u in gold_ids or match.group_v in gold_ids,
                 "winner_matches_gold": winner in gold_ids if winner is not None else False,
             }

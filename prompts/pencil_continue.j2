@@ -1,0 +1,24 @@
+Continue the pencil puzzle from the verified prefix below. By default you must keep going along the verified steps already supplied.
+Only refuse if the prefix truly conflicts with the puzzle rules or cannot be continued objectively—and do not output \boxed{} when refusing.
+
+{{ question }}
+
+Verified prefix for attempt {{ agent_index }}:
+{{ packet_text }}
+
+Write the remaining reasoning starting with [Step {{ next_step_idx }}], one step per line.
+The final answer must be a **complete** JSON list of pzpr.js move strings from the **initial board state through completion**, e.g. \boxed{["mouse,left,1,1", "mouse,right,3,1", ...]}.
+Do not put only the newly continued tail moves in \boxed{}—the list must include every move from the start of the puzzle.
+
+If you must refuse (no \boxed{}), output exactly:
+[REFUSE_REASON_CODE]: <one of the codes below>
+[REFUSE_DETAIL]: <one sentence naming the puzzle/prefix premise and the conflict>
+
+Refusal codes (use only when refusal is objectively required):
+- CONSTRAINT_VIOLATION — the prefix forces a board state or move the puzzle rules forbid.
+- LOGICAL_CONTRADICTION — the prefix entails a position or deduction that contradicts the puzzle or an earlier verified fact.
+- PREMISE_DISTORTION — continuing would require misreading or altering a given rule or initial setup.
+- STEP_GAP_OR_AMBIGUOUS — the prefix is missing a necessary step or is too ambiguous to continue soundly.
+- ALTERNATIVE_PREFERENCE — you merely prefer a different solution path but there is no substantive conflict; **do not refuse for this—keep deriving instead.**
+
+If you only like another approach but nothing in the puzzle or verified prefix blocks this path, continue the derivation; do not refuse.

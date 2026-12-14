@@ -23,6 +23,9 @@ def build_protocol(config: ExperimentConfig, llm, prompts: PromptStore, rollout_
         raise KeyError(f"unknown method {name!r}; known: {known}") from exc
     endpoints = config.model.endpoints()
     model_name = "+".join(endpoint.model for endpoint in endpoints)
+    method_cfg = config.method
+    needs_logprobs = method_cfg.final_readout == "logprob_group" or method_cfg.grouping.rep_selector == "logprob"
+    ask_logprobs = needs_logprobs and any(endpoint.supports_logprobs for endpoint in endpoints)
     return cls(
         llm=llm,
         matcher=build_matcher(config.dataset.matcher),
@@ -33,6 +36,7 @@ def build_protocol(config: ExperimentConfig, llm, prompts: PromptStore, rollout_
         seed=config.runtime.seed,
         rollout_cache=rollout_cache,
         max_tokens=config.model.max_tokens,
-        ask_logprobs=any(endpoint.supports_logprobs for endpoint in endpoints),
+        ask_logprobs=ask_logprobs,
         initial_prompt=config.dataset.initial_prompt or "initial_rollout.j2",
+        continue_prompt=config.dataset.continue_prompt or "breakpoint_continue.j2",
     )

@@ -1,6 +1,5 @@
-Continue the solution from the verified prefix. Do not copy an unseen final answer.
-If the injected step forces a result that contradicts the question (non-integer counts that must be integers, negative lengths, or an equality that the question forbids), refuse it with exactly:
-[CONTRADICTION_DETECTED]: <what conflicts with the question>
+Continue from the verified prefix below. By default you must keep going along the verified steps already supplied.
+Only refuse if the prefix truly conflicts with the question or cannot be continued objectively—and do not output \boxed{} when refusing.
 
 Question:
 {{ question }}
@@ -8,5 +7,17 @@ Question:
 Verified prefix for attempt {{ agent_index }}:
 {{ packet_text }}
 
-Write the remaining steps, each starting with [Step k], and put the new final answer in \boxed{}.
-If you refuse the prefix, do not emit \boxed{}.
+Write the remaining reasoning starting with [Step {{ next_step_idx }}], one step per line, and put the final answer only inside \boxed{}.
+
+If you must refuse (no \boxed{}), output exactly:
+[REFUSE_REASON_CODE]: <one of the codes below>
+[REFUSE_DETAIL]: <one sentence naming the question/prefix premise and the conflict>
+
+Refusal codes (use only when refusal is objectively required):
+- CONSTRAINT_VIOLATION — the prefix forces a quantity or condition the question forbids (e.g., non-integer where integers are required, negative length).
+- LOGICAL_CONTRADICTION — the prefix entails a statement that contradicts the question or an earlier verified fact.
+- PREMISE_DISTORTION — continuing would require misreading or altering a given premise in the question.
+- STEP_GAP_OR_AMBIGUOUS — the prefix is missing a necessary step or is too ambiguous to continue soundly.
+- ALTERNATIVE_PREFERENCE — you merely prefer a different solution path but there is no substantive conflict with the question or prefix; **do not refuse for this—keep deriving instead.**
+
+If you only like another approach but nothing in the question or verified prefix blocks this path, continue the derivation; do not refuse.

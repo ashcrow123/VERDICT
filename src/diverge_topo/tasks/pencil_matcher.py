@@ -1,13 +1,15 @@
 """Pencil Puzzle Bench 的走子重放判分。
 
-对错不比较标准走法字符串。模型给出 JSON 走子列表后，用作者仓库里的
-``ppbench.Puzzle`` 在原题上重放，以 ``isComplete()`` 为准。
+推理期 ``equivalent`` 只比较两套候选走子：规范化列表相同，或在当前题面上
+重放后的终盘字符串相同，不调用 ``isComplete()``。终局 ``matches_gold``
+才用 ``isComplete()``：一侧是 puzz.link URL、另一侧能解析出走子时重放判对错。
 """
 
 from __future__ import annotations
 
 import json
 import re
+import threading
 from contextvars import ContextVar
 
 from diverge_topo.tasks.answer_matcher import AnswerEquivalenceMatcher, extract_boxed
@@ -16,7 +18,12 @@ from diverge_topo.tasks.dataset_loader import ProblemSample
 
 _PUZZLE_URL: ContextVar[str | None] = ContextVar("pencil_puzzle_url", default=None)
 _REPLAY = None
+_BOARD_STATE = None
+_CACHE_LOCK = threading.Lock()
+_SOLVED_CACHE: dict[tuple[str, str], bool] = {}
+_BOARD_CACHE: dict[tuple[str, str], str | None] = {}
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*(\[.*?\])\s*```", re.DOTALL)
+_JSON_FENCE = re.compile(r"```json\s*(.*?)```", re.DOTALL)
 
 
 def bind_puzzle_url(url: str | None):
@@ -42,13 +49,28 @@ def puzzle_url_of(problem: ProblemSample) -> str | None:
     return None
 
 
+def _clear_replay_caches() -> None:
+    _SOLVED_CACHE.clear()
+    _BOARD_CACHE.clear()
+
+
 def set_puzzle_replay(fn) -> None:
     """测试注入。传入 None 时恢复作者仓库的 ppbench 重放。"""
     global _REPLAY
-    _REPLAY = fn
+    with _CACHE_LOCK:
+        _REPLAY = fn
+        _clear_replay_caches()
 
 
-def _ppbench_replay(url: str, moves: list[str]) -> bool:
+def set_puzzle_board_state(fn) -> None:
+    """测试注入终盘字符串。传入 None 时恢复 ppbench 的棋盘重放。"""
+    global _BOARD_STATE
+    with _CACHE_LOCK:
+        _BOARD_STATE = fn
+        _clear_replay_caches()
+
+
+def _import_puzzle():
     try:
         from ppbench.puzzle import Puzzle
     except ImportError as exc:
@@ -58,7 +80,11 @@ def _ppbench_replay(url: str, moves: list[str]) -> bool:
             "uv pip install --python .venv/bin/python "
             "'ppbench @ git+https://github.com/approximatelabs/pencil-puzzle-bench'"
         ) from exc
-    fresh = Puzzle.from_url(url)
+    return Puzzle
+
+
+def _ppbench_replay(url: str, moves: list[str]) -> bool:
+    fresh = _import_puzzle().from_url(url)
     for move in moves:
         try:
             fresh.send_move(move)
@@ -67,9 +93,14 @@ def _ppbench_replay(url: str, moves: list[str]) -> bool:
     return bool(fresh.isComplete())
 
 
-def replay_solved(url: str, moves: list[str]) -> bool:
-    replay = _ppbench_replay if _REPLAY is None else _REPLAY
-    return bool(replay(url, moves))
+def _ppbench_board_state(url: str, moves: list[str]) -> str | None:
+    fresh = _import_puzzle().from_url(url)
+    for move in moves:
+        try:
+            fresh.send_move(move)
+        except Exception:
+            return None
+    return fresh.get_string_repr()
 
 
 def _as_url(text: str | None) -> str | None:
@@ -103,6 +134,42 @@ def _canonical_moves(moves: list[str]) -> str:
     return json.dumps(moves, ensure_ascii=False, separators=(",", ":"))
 
 
+def _replay_cache_key(url: str, moves: list[str]) -> tuple[str, str]:
+    return (url, _canonical_moves(moves))
+
+
+def replay_solved(url: str, moves: list[str]) -> bool:
+    key = _replay_cache_key(url, moves)
+    with _CACHE_LOCK:
+        if key in _SOLVED_CACHE:
+            return _SOLVED_CACHE[key]
+        replay = _ppbench_replay if _REPLAY is None else _REPLAY
+        result = bool(replay(url, moves))
+        _SOLVED_CACHE[key] = result
+        return result
+
+
+def replay_board_state(url: str, moves: list[str]) -> str | None:
+    key = _replay_cache_key(url, moves)
+    with _CACHE_LOCK:
+        if key in _BOARD_CACHE:
+            return _BOARD_CACHE[key]
+        board_state = _ppbench_board_state if _BOARD_STATE is None else _BOARD_STATE
+        result = board_state(url, moves)
+        _BOARD_CACHE[key] = result
+        return result
+
+
+def _nonempty_string_list(text: str) -> list[str] | None:
+    try:
+        data = json.loads(text.strip())
+    except json.JSONDecodeError:
+        return None
+    if isinstance(data, list) and data and all(isinstance(item, str) for item in data):
+        return data
+    return None
+
+
 class PencilPuzzleMatcher(AnswerEquivalenceMatcher):
     def canonicalize(self, raw: str | None) -> str | None:
         url = _as_url(raw)
@@ -116,17 +183,24 @@ class PencilPuzzleMatcher(AnswerEquivalenceMatcher):
         text = str(raw).strip()
         return text or None
 
+    def matches_gold(self, prediction: str | None, gold: str | None) -> bool:
+        prediction_url = _as_url(prediction)
+        gold_url = _as_url(gold)
+        prediction_moves = None if prediction_url else parse_moves(prediction)
+        gold_moves = None if gold_url else parse_moves(gold)
+        if prediction_url and gold_moves is not None:
+            return replay_solved(prediction_url, gold_moves)
+        if gold_url and prediction_moves is not None:
+            return replay_solved(gold_url, prediction_moves)
+        if prediction_url and gold_url:
+            return prediction_url == gold_url
+        return False
+
     def equivalent(self, left: str | None, right: str | None) -> bool:
-        left_url = _as_url(left)
-        right_url = _as_url(right)
-        left_moves = None if left_url else parse_moves(left)
-        right_moves = None if right_url else parse_moves(right)
-        if left_url and right_moves is not None:
-            return replay_solved(left_url, right_moves)
-        if right_url and left_moves is not None:
-            return replay_solved(right_url, left_moves)
-        if left_url and right_url:
-            return left_url == right_url
+        if _as_url(left) or _as_url(right):
+            return False
+        left_moves = parse_moves(left)
+        right_moves = parse_moves(right)
         if left_moves is None or right_moves is None:
             return False
         if _canonical_moves(left_moves) == _canonical_moves(right_moves):
@@ -134,4 +208,21 @@ class PencilPuzzleMatcher(AnswerEquivalenceMatcher):
         url = current_puzzle_url()
         if not url:
             return False
-        return replay_solved(url, left_moves) and replay_solved(url, right_moves)
+        left_state = replay_board_state(url, left_moves)
+        right_state = replay_board_state(url, right_moves)
+        return left_state is not None and left_state == right_state
+
+    def extract_answer(self, text: str) -> str | None:
+        boxed = extract_boxed(text)
+        if boxed is not None:
+            moves = parse_moves(boxed)
+            if moves:
+                return _canonical_moves(moves)
+        chosen: list[str] | None = None
+        for match in _JSON_FENCE.finditer(text):
+            moves = _nonempty_string_list(match.group(1))
+            if moves is not None:
+                chosen = moves
+        if chosen is not None:
+            return _canonical_moves(chosen)
+        return None

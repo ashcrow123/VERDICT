@@ -7,13 +7,18 @@ import hashlib
 import json
 import math
 import random
+import statistics
 import time
 from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 
 from diverge_topo.components.grouping import OpinionGrouper
-from diverge_topo.components.representative import build_selector
+from diverge_topo.components.representative import (
+    _structure_median_key,
+    build_selector,
+    select_by_structure_and_median,
+)
 from diverge_topo.config import MethodConfig
 from diverge_topo.domain.metrics_schema import EpisodeRecord, TokenLedger, estimate_tokens
 from diverge_topo.domain.models import CallRole, OpinionGroup, Trajectory
@@ -25,7 +30,12 @@ from diverge_topo.protocols.registry import register_protocol
 from diverge_topo.protocols.snapshot import make_snapshot
 from diverge_topo.tasks.answer_matcher import AnswerEquivalenceMatcher
 from diverge_topo.tasks.dataset_loader import ProblemSample
-from diverge_topo.tasks.pencil_matcher import bind_puzzle_url, puzzle_url_of, reset_puzzle_url
+from diverge_topo.tasks.pencil_matcher import (
+    PencilPuzzleMatcher,
+    bind_puzzle_url,
+    puzzle_url_of,
+    reset_puzzle_url,
+)
 from diverge_topo.tasks.step_parser import apply_canonical, parse_confidence, parse_model_output
 
 _SCRATCH: ContextVar["EpisodeScratch | None"] = ContextVar("diverge_topo_scratch", default=None)
@@ -41,6 +51,8 @@ class EpisodeScratch:
     debate_round: int = 0
     active_ids: set[int] | None = None
     prune_matrix: object | None = None
+    verdict_net_scores: dict[str, float] = field(default_factory=dict)
+    hard_vetoed_answers: dict[str, int] = field(default_factory=dict)
 
 
 def scratch_to_dict(scratch: EpisodeScratch) -> dict:
@@ -56,6 +68,12 @@ def scratch_to_dict(scratch: EpisodeScratch) -> dict:
         "debate_round": int(scratch.debate_round),
         "active_ids": None if scratch.active_ids is None else sorted(int(item) for item in scratch.active_ids),
         "prune_matrix": matrix,
+        "verdict_net_scores": {
+            str(key): float(value) for key, value in scratch.verdict_net_scores.items()
+        },
+        "hard_vetoed_answers": {
+            str(key): int(value) for key, value in scratch.hard_vetoed_answers.items()
+        },
     }
 
 
@@ -78,6 +96,13 @@ def scratch_from_dict(data: dict | None) -> EpisodeScratch:
         debate_round=int(raw.get("debate_round") or 0),
         active_ids=None if active is None else {int(item) for item in active},
         prune_matrix=matrix,
+        verdict_net_scores={
+            str(key): float(value)
+            for key, value in (raw.get("verdict_net_scores") or {}).items()
+        },
+        hard_vetoed_answers={
+            str(key): int(value) for key, value in (raw.get("hard_vetoed_answers") or {}).items()
+        },
     )
 
 
@@ -148,6 +173,37 @@ def calibrate_reconcile_confidence(value: float) -> float:
     return 0.1
 
 
+def resolve_equiv_key(
+    store: dict[str, object],
+    answer: str,
+    matcher: AnswerEquivalenceMatcher,
+) -> str:
+    """复用与 answer 等价的已有键。空串不写入 store。"""
+    if not answer:
+        return ""
+    if answer in store:
+        return answer
+    for existing in list(store):
+        if existing and matcher.equivalent(existing, answer):
+            return existing
+    return answer
+
+
+def is_pair_vetoed(
+    vetoed: set[tuple[str, str]],
+    win_ans: str,
+    lose_ans: str,
+    matcher: AnswerEquivalenceMatcher,
+) -> bool:
+    """精确对未命中时，再用候选等价判断这对是否已被否决。"""
+    if (win_ans, lose_ans) in vetoed:
+        return True
+    for win_key, lose_key in vetoed:
+        if matcher.equivalent(win_key, win_ans) and matcher.equivalent(lose_key, lose_ans):
+            return True
+    return False
+
+
 def format_trajectory_block(
     trajectory: Trajectory,
     *,
@@ -178,6 +234,7 @@ class CollaborationProtocol(ABC):
         max_tokens: int,
         ask_logprobs: bool,
         initial_prompt: str = "initial_rollout.j2",
+        continue_prompt: str = "breakpoint_continue.j2",
     ) -> None:
         self.llm = llm
         self.matcher = matcher
@@ -190,6 +247,7 @@ class CollaborationProtocol(ABC):
         self.max_tokens = max_tokens
         self.ask_logprobs = ask_logprobs
         self.initial_prompt = initial_prompt
+        self.continue_prompt = continue_prompt
         self.progress_store = None
 
     @property
@@ -234,6 +292,11 @@ class CollaborationProtocol(ABC):
         selector = build_selector(self.method.grouping.rep_selector, self.seed)
         return OpinionGrouper(self.matcher, selector, enabled=enabled).group(trajectories)
 
+    async def group_answers_async(
+        self, trajectories: list[Trajectory], enabled: bool = True
+    ) -> list[OpinionGroup]:
+        return await asyncio.to_thread(self.group_answers, trajectories, enabled)
+
     def rollout_key(self, problem: ProblemSample) -> str:
         payload = {
             "dataset": self.dataset_name,
@@ -267,7 +330,13 @@ class CollaborationProtocol(ABC):
             role=CallRole.INITIAL_ROLLOUT,
             agent_id=agent_id,
         )
-        parsed = parse_model_output(response.text, agent_id, round_idx, response.avg_logprob)
+        parsed = parse_model_output(
+            response.text,
+            agent_id,
+            round_idx,
+            response.avg_logprob,
+            self.matcher,
+        )
         return apply_canonical(parsed, self.matcher)
 
     async def initial_sample(self, problem: ProblemSample, ledger: TokenLedger) -> list[Trajectory]:
@@ -349,6 +418,12 @@ class CollaborationProtocol(ABC):
     ) -> ReadoutDecision:
         voting = self._voting_trajectories(trajectories)
         groups = self.group_answers(voting)
+        if self.method.final_readout == "verdict_then_majority" and stop_reason in {
+            "tie",
+            "veto_stalemate",
+            "max_rounds",
+        }:
+            return self._readout_by_verdict_then_majority(voting, groups, problem_id)
         if self.method.final_readout == "logprob_group" and stop_reason in {
             "tie",
             "veto_stalemate",
@@ -403,7 +478,7 @@ class CollaborationProtocol(ABC):
                 },
             )
 
-        if not any(item.avg_logprob is not None for item in voting):
+        if not all(item.avg_logprob is not None for item in voting):
             return pack("majority_no_logprob", False, _majority_group(groups))
         if not weighted:
             return pack("logprob_group", False, None)
@@ -416,6 +491,111 @@ class CollaborationProtocol(ABC):
         else:
             chosen = contenders[0]
         return pack("logprob_group", tied, chosen)
+
+    def _readout_by_verdict_then_majority(
+        self,
+        voting: list[Trajectory],
+        groups: list[OpinionGroup],
+        problem_id: str,
+    ) -> ReadoutDecision:
+        scratch = current_scratch()
+        by_id = {item.agent_id: item for item in voting}
+        logged: list[dict] = []
+        for group in groups:
+            canonical = group.canonical_answer or ""
+            score_key = resolve_equiv_key(scratch.verdict_net_scores, canonical, self.matcher)
+            veto_key = resolve_equiv_key(scratch.hard_vetoed_answers, canonical, self.matcher)
+            raw_net = float(scratch.verdict_net_scores.get(score_key, 0.0)) if score_key else 0.0
+            veto_count = int(scratch.hard_vetoed_answers.get(veto_key, 0)) if veto_key else 0
+            effective = raw_net - float(veto_count)
+            logged.append(
+                {
+                    "group_id": group.group_id,
+                    "canonical_answer": group.canonical_answer,
+                    "size": len(group.member_ids),
+                    "representative_id": group.representative_id,
+                    "verdict_net_score": raw_net,
+                    "hard_veto_count": veto_count,
+                    "effective_score": effective,
+                }
+            )
+
+        def pack(mode: str, tied: bool, chosen: OpinionGroup | None) -> ReadoutDecision:
+            representative_id = None if chosen is None else chosen.representative_id
+            steps = _step_dicts(by_id.get(representative_id) if representative_id is not None else None)
+            return ReadoutDecision(
+                answer=None if chosen is None else (chosen.canonical_answer or None),
+                representative_id=representative_id,
+                steps=steps,
+                readout={
+                    "mode": mode,
+                    "tied": tied,
+                    "chosen_group_id": None if chosen is None else chosen.group_id,
+                    "representative_id": representative_id,
+                    "groups": logged,
+                },
+            )
+
+        if not groups:
+            return pack("verdict_then_majority", False, None)
+
+        has_history = any(val != 0.0 for val in scratch.verdict_net_scores.values()) or any(
+            v > 0 for v in scratch.hard_vetoed_answers.values()
+        )
+        effective_by_group = {group.group_id: logged[i]["effective_score"] for i, group in enumerate(groups)}
+        all_same_effective = len({effective_by_group[g.group_id] for g in groups}) <= 1
+
+        candidates = list(groups)
+        layer_mode = "majority_fallback"
+
+        if has_history and not all_same_effective:
+            best_effective = max(effective_by_group[g.group_id] for g in groups)
+            ledger_contenders = [
+                g
+                for g in groups
+                if _weights_tied(effective_by_group[g.group_id], best_effective)
+            ]
+            if len(ledger_contenders) == 1:
+                return pack("verdict_ledger", False, ledger_contenders[0])
+            candidates = ledger_contenders
+
+        best_size = max(len(g.member_ids) for g in candidates)
+        size_contenders = [g for g in candidates if len(g.member_ids) == best_size]
+        if len(size_contenders) == 1:
+            return pack(layer_mode, False, size_contenders[0])
+
+        rep_pairs: list[tuple[OpinionGroup, Trajectory]] = []
+        for group in size_contenders:
+            rep_id = group.representative_id
+            if rep_id is None:
+                continue
+            traj = by_id.get(rep_id)
+            if traj is not None:
+                rep_pairs.append((group, traj))
+
+        if not rep_pairs:
+            sorted_groups = sorted(size_contenders, key=lambda g: g.group_id)
+            chosen = random.Random(f"{self.seed}:{problem_id}").choice(sorted_groups)
+            return pack(layer_mode, True, chosen)
+
+        rep_trajs = [traj for _, traj in rep_pairs]
+        median_len = float(
+            statistics.median(len(item.reasoning_text) for item in (voting or rep_trajs))
+        )
+        winner_traj = select_by_structure_and_median(rep_trajs, voting)
+        # 智能体编号只用来稳定排序。结构与篇幅完全相同才算平手，再交给种子。
+        best_rank = _structure_median_key(winner_traj, median_len)[:-1]
+        structure_winners = [
+            group
+            for group, traj in rep_pairs
+            if _structure_median_key(traj, median_len)[:-1] == best_rank
+        ]
+        if len(structure_winners) == 1:
+            return pack(layer_mode, False, structure_winners[0])
+
+        sorted_contenders = sorted(structure_winners, key=lambda g: g.group_id)
+        chosen = random.Random(f"{self.seed}:{problem_id}").choice(sorted_contenders)
+        return pack(layer_mode, True, chosen)
 
     def _note_transition(self, previous: Trajectory, updated: Trajectory) -> None:
         del previous, updated
@@ -487,6 +667,7 @@ class CollaborationProtocol(ABC):
                     trajectory.agent_id,
                     round_idx + 1,
                     response.avg_logprob,
+                    self.matcher,
                 ),
                 self.matcher,
             )
@@ -611,7 +792,16 @@ class CollaborationProtocol(ABC):
             decision = self.readout(trajectories, winner, stop_reason, problem.id)
             final_answer = decision.answer
             gold_canonical = self.matcher.canonicalize(problem.gold_answer)
-            correct = bool(final_answer) and self.matcher.equivalent(final_answer, problem.gold_answer)
+            if not final_answer:
+                correct = False
+            elif isinstance(self.matcher, PencilPuzzleMatcher):
+                correct = await asyncio.to_thread(
+                    self.matcher.matches_gold,
+                    final_answer,
+                    problem.gold_answer,
+                )
+            else:
+                correct = self.matcher.matches_gold(final_answer, problem.gold_answer)
             return EpisodeRecord(
                 problem_id=problem.id,
                 method=self.method.method_name,
@@ -650,4 +840,6 @@ __all__ = [
     "ReadoutDecision",
     "majority_canonical",
     "register_protocol",
+    "resolve_equiv_key",
+    "is_pair_vetoed",
 ]

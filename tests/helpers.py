@@ -35,6 +35,7 @@ def make_protocol(
     matcher=None,
     ask_logprobs: bool = True,
     seed: int = 0,
+    continue_prompt: str = "breakpoint_continue.j2",
 ):
     return cls(
         llm=llm,
@@ -47,6 +48,7 @@ def make_protocol(
         rollout_cache=cache,
         max_tokens=512,
         ask_logprobs=ask_logprobs,
+        continue_prompt=continue_prompt,
     )
 
 

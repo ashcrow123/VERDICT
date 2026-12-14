@@ -61,6 +61,8 @@ def test_scratch_roundtrip_keeps_matrix_and_scores():
         debate_round=3,
         active_ids={0, 2},
         prune_matrix=np.array([[1.0, 0.2], [0.2, 1.0]]),
+        verdict_net_scores={"42": 2.0, "7": -1.0},
+        hard_vetoed_answers={"42": 3},
     )
     restored = scratch_from_dict(json.loads(json.dumps(scratch_to_dict(scratch))))
     assert restored.vetoed == {("a", "b")}
@@ -72,6 +74,11 @@ def test_scratch_roundtrip_keeps_matrix_and_scores():
     assert restored.active_ids == {0, 2}
     assert restored.prune_matrix.shape == (2, 2)
     assert restored.prune_matrix[0, 1] == pytest.approx(0.2)
+    assert restored.verdict_net_scores == {"42": 2.0, "7": -1.0}
+    assert restored.hard_vetoed_answers == {"42": 3}
+    bare = scratch_from_dict({})
+    assert bare.verdict_net_scores == {}
+    assert bare.hard_vetoed_answers == {}
 
 
 @pytest.mark.asyncio

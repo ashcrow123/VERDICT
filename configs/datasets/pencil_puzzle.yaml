@@ -5,6 +5,7 @@ stratum_field: pid
 per_stratum: 5
 sample_seed: 42
 initial_prompt: pencil_initial.j2
+continue_prompt: pencil_continue.j2
 # Pencil Puzzle Bench Golden 300：20 种谜题各按种子抽 5 道，共 100 道。
 # 标准答案是 puzz.link 链接。对错由 ppbench 重放走子后的 isComplete() 决定。
 # 需要 Node.js 和 ppbench。重新生成：.venv/bin/python scripts/prepare_benchmarks.py
