@@ -207,6 +207,30 @@ async def test_problem_is_retried_once_then_recorded(tmp_path):
     assert len(ok.episodes) == 1
 
 
+def _fingerprint_payload(
+    model: str,
+    *,
+    base_url: str,
+    seed: int = 42,
+    endpoint_name: str = "deepseek-flash",
+) -> dict:
+    return {
+        "method": {"method_name": "mad_full"},
+        "endpoints": [
+            {
+                "name": endpoint_name,
+                "model": model,
+                "base_url": base_url,
+                "api_key_env": "TENCENT_MAAS_API_KEY",
+            }
+        ],
+        "max_tokens": 128000,
+        "temperature": 0.7,
+        "dataset": {"name": "smallmath"},
+        "seed": seed,
+    }
+
+
 def test_fingerprint_mismatch_refuses_until_no_resume(tmp_path):
     meta = tmp_path / "run.meta.json"
     progress = tmp_path / "run.progress.jsonl"
@@ -221,6 +245,70 @@ def test_fingerprint_mismatch_refuses_until_no_resume(tmp_path):
     ensure_fingerprint(meta, other, resume=False, progress_path=progress)
     assert not progress.exists()
     assert json.loads(meta.read_text(encoding="utf-8"))["fingerprint"] == "def"
+
+
+def test_resume_allows_same_model_name_with_a_different_endpoint(tmp_path):
+    meta = tmp_path / "run.meta.json"
+    progress = tmp_path / "run.progress.jsonl"
+    progress.write_text('{"progress": {"problem_id": "kept"}}\n', encoding="utf-8")
+    stored = {
+        "schema_version": 1,
+        "fingerprint": "tencent",
+        "payload": _fingerprint_payload(
+            "deepseek-v4.1-flash-1214",
+            base_url="https://tokenhub.tencentmaas.com/v1",
+        ),
+    }
+    incoming = {
+        "schema_version": 1,
+        "fingerprint": "official",
+        "payload": _fingerprint_payload(
+            "deepseek-flash",
+            base_url="https://api.deepseek.com/v1",
+        ),
+    }
+    incoming["payload"]["endpoints"][0]["api_key_env"] = "DEEPSEEK_API_KEY"
+    ensure_fingerprint(meta, stored, resume=True, progress_path=progress)
+    ensure_fingerprint(meta, incoming, resume=True, progress_path=progress)
+    assert progress.exists()
+    assert json.loads(meta.read_text(encoding="utf-8"))["fingerprint"] == "tencent"
+
+
+def test_resume_still_refuses_a_different_model_name_or_seed(tmp_path):
+    meta = tmp_path / "run.meta.json"
+    progress = tmp_path / "run.progress.jsonl"
+    progress.write_text("{}", encoding="utf-8")
+    stored = {
+        "schema_version": 1,
+        "fingerprint": "old",
+        "payload": _fingerprint_payload(
+            "deepseek-v4.1-flash-1214",
+            base_url="https://tokenhub.tencentmaas.com/v1",
+        ),
+    }
+    ensure_fingerprint(meta, stored, resume=True, progress_path=progress)
+    renamed = {
+        "schema_version": 1,
+        "fingerprint": "renamed",
+        "payload": _fingerprint_payload(
+            "deepseek-v4-pro",
+            base_url="https://api.deepseek.com/v1",
+            endpoint_name="deepseek-pro",
+        ),
+    }
+    with pytest.raises(ConfigDriftError):
+        ensure_fingerprint(meta, renamed, resume=True, progress_path=progress)
+    reseeded = {
+        "schema_version": 1,
+        "fingerprint": "reseeded",
+        "payload": _fingerprint_payload(
+            "deepseek-v4.1-flash-1214",
+            base_url="https://api.deepseek.com/v1",
+            seed=7,
+        ),
+    }
+    with pytest.raises(ConfigDriftError):
+        ensure_fingerprint(meta, reseeded, resume=True, progress_path=progress)
 
 
 def test_live_lock_blocks_and_a_dead_holder_can_be_replaced(tmp_path):

@@ -100,7 +100,7 @@ class OpenAIEmbeddingClient:
         if self._sdk is None:
             from openai import OpenAI
 
-            api_key = os.environ.get(self.config.api_key_env)
+            api_key = self.config.api_key or os.environ.get(self.config.api_key_env)
             if not api_key:
                 raise RuntimeError(f"缺少环境变量 {self.config.api_key_env}，无法调用阿里云向量模型")
             self._sdk = OpenAI(

@@ -80,6 +80,37 @@ def experiment_record(config: ExperimentConfig) -> dict:
     return {"schema_version": 1, "fingerprint": digest, "payload": payload}
 
 
+def _endpoint_labels(endpoints: object) -> list[str]:
+    """续跑身份用配置里的 name。没有 name 时才退回发给接口的 model。"""
+    if not isinstance(endpoints, list):
+        return []
+    labels: list[str] = []
+    for item in endpoints:
+        if isinstance(item, str):
+            labels.append(item)
+            continue
+        if isinstance(item, dict):
+            labels.append(str(item.get("name") or item.get("model") or ""))
+            continue
+        labels.append("")
+    return labels
+
+
+def _resume_view(payload: dict) -> dict:
+    """续跑不比较接口地址、密钥变量，也不比较供应商各自的 model 字符串。"""
+    viewed = dict(payload)
+    viewed["endpoints"] = _endpoint_labels(payload.get("endpoints"))
+    return viewed
+
+
+def _same_model_for_resume(existing: dict, record: dict) -> bool:
+    old = existing.get("payload")
+    new = record.get("payload")
+    if not isinstance(old, dict) or not isinstance(new, dict) or not old or not new:
+        return False
+    return _resume_view(old) == _resume_view(new)
+
+
 def ensure_fingerprint(
     path: Path,
     record: dict,
@@ -96,6 +127,8 @@ def ensure_fingerprint(
         atomic_write_json(path, record)
         return
     if existing.get("fingerprint") == incoming:
+        return
+    if resume and _same_model_for_resume(existing, record):
         return
     if not resume:
         atomic_write_json(path, record)

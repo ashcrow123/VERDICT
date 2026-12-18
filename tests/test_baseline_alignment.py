@@ -62,8 +62,20 @@ def test_embedding_uses_aliyun_qwen_and_restores_batch_order(monkeypatch):
     assert vectors[:, 0].tolist() == [1.0, 2.0, 1.0]
 
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    bare = embedding.model_copy(update={"api_key": None})
     with pytest.raises(RuntimeError, match="DASHSCOPE_API_KEY"):
-        OpenAIEmbeddingClient(embedding).embed(["hello"])
+        OpenAIEmbeddingClient(bare).embed(["hello"])
+
+    captured: dict = {}
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("openai.OpenAI", _FakeOpenAI)
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "from-env")
+    OpenAIEmbeddingClient(embedding.model_copy(update={"api_key": "from-yaml"}))._sdk_client()
+    assert captured["api_key"] == "from-yaml"
 
 
 def test_dytopo_keeps_threshold_without_topk():

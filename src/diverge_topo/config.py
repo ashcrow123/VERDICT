@@ -40,6 +40,7 @@ class EmbeddingConfig(_Strict):
     model: str = "qwen3.7-text-embedding"
     base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     api_key_env: str = "DASHSCOPE_API_KEY"
+    api_key: str | None = Field(default=None, exclude=True, repr=False)
     dimensions: int = 1024
     batch_size: int = 20
     timeout: float = 60.0

@@ -6,11 +6,10 @@ __pycache__/
 .ruff_cache/
 .cache/
 logs/
-configs/models/qwen37_flash.yaml
-configs/models/step37_flash.yaml
-configs/models/glm53_flash.yaml
-configs/models/hy4_flash.yaml
-configs/models/heterogeneous_pool.yaml
+configs/models/*.yaml
+!/configs/models/gpt41_mini.yaml
+!/configs/models/qwen3_open.yaml
+!/configs/models/heterogeneous_pool.example.yaml
 dist/
 build/
 *.egg-info/
@@ -22,3 +21,4 @@ htmlcov/
 !/README.md
 !/README.zh-CN.md
 data/official/
+
