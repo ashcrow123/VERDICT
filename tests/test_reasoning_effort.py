@@ -137,6 +137,8 @@ def test_diverge_topo_method_config_reasoning_and_token_budgets():
     assert exp.method.max_tie_challenges == 2
     assert exp.method.challenge_chain_steps == 5
     assert exp.method.max_rounds == 5
-    assert exp.method.verify_indirect_losers is False
+    assert exp.method.verify_indirect_losers is True
     assert exp.method.enable_final_tiebreaker is True
-    assert exp.method.challenge_max_peers == 2
+    assert exp.method.challenge_max_peers == 1
+    assert exp.method.rollout.preserve_challenge_anchor is False
+    assert exp.method.rollout.preserve_equal_size_anchor is False

@@ -522,7 +522,7 @@ class DivergeTopoProtocol(CollaborationProtocol):
                             challenge_jobs,
                             scheduled,
                             self.method.challenge_chain_steps,
-                            preserve_anchor=self.method.rollout.preserve_majority_anchor,
+                            preserve_anchor=self.method.rollout.preserve_challenge_anchor,
                         )
                 else:
                     peers_by_group: dict[int, list[tuple[OpinionGroup, str, str]]] = {
@@ -639,7 +639,7 @@ class DivergeTopoProtocol(CollaborationProtocol):
                             )
                         for member_id in target_group.member_ids:
                             if (
-                                self.method.rollout.preserve_majority_anchor
+                                self.method.rollout.preserve_challenge_anchor
                                 and len(target_group.member_ids) >= 2
                                 and member_id == target_group.representative_id
                             ):
@@ -769,10 +769,15 @@ class DivergeTopoProtocol(CollaborationProtocol):
             crux = result.crux_for(loser.group_id)
             if crux is None:
                 crux = await locator.find(problem.question, winner, loser, traj_map)
+            size_protected = (
+                len(winner.member_ids) <= len(loser.member_ids)
+                if self.method.rollout.preserve_equal_size_anchor
+                else len(winner.member_ids) < len(loser.member_ids)
+            )
             anchor_protected = (
                 self.method.rollout.preserve_majority_anchor
                 and len(loser.member_ids) >= 2
-                and len(winner.member_ids) <= len(loser.member_ids)
+                and size_protected
             )
             unlock_anchor = False
             if stagnant_count == 1:
@@ -784,7 +789,7 @@ class DivergeTopoProtocol(CollaborationProtocol):
                         stagnant_challenge_jobs,
                         scheduled,
                         self.method.challenge_chain_steps,
-                        preserve_anchor=self.method.rollout.preserve_majority_anchor,
+                        preserve_anchor=self.method.rollout.preserve_challenge_anchor,
                     )
                     if targets:
                         stagnant_challenge_triggered = True

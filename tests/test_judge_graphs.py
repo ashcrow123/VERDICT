@@ -1132,6 +1132,9 @@ async def test_champion_change_replays_unplayed_losers_and_keeps_direct_reasons(
             (3, 1): _scripted_verdict("U_WINS", 3, "from-rematch", "flaw-rematch"),
         }
     )
+    assert TournamentScheduler(
+        _QuietLocator(), judge, seed=0, round_idx=1
+    ).verify_indirect_losers is True
     result = await TournamentScheduler(
         _QuietLocator(), judge, seed=0, round_idx=1, verify_indirect_losers=True
     ).run(
@@ -1172,7 +1175,7 @@ async def test_champion_change_replays_unplayed_losers_and_keeps_direct_reasons(
 
 
 @pytest.mark.asyncio
-async def test_tournament_caps_matches_at_k_minus_one_by_default():
+async def test_tournament_caps_matches_at_k_minus_one_when_indirect_disabled():
     big = _sized(1, (0, 1, 2, 3), 0.1)
     mid = _sized(2, (4, 5, 6), 0.2)
     small = _sized(3, (7, 8), 0.3)
@@ -1185,7 +1188,9 @@ async def test_tournament_caps_matches_at_k_minus_one_by_default():
             (3, 4): _scripted_verdict("V_WINS", 4, "tiny-beats-small", "small-flaw"),
         }
     )
-    result = await TournamentScheduler(_QuietLocator(), chain_judge, seed=0, round_idx=1).run(
+    result = await TournamentScheduler(
+        _QuietLocator(), chain_judge, seed=0, round_idx=1, verify_indirect_losers=False
+    ).run(
         "q",
         [tiny, small, mid, big],
         {},
@@ -1204,7 +1209,9 @@ async def test_tournament_caps_matches_at_k_minus_one_by_default():
             (3, 4): _scripted_verdict("U_WINS", 3, "small-beats-tiny", "tiny-flaw"),
         }
     )
-    mixed = await TournamentScheduler(_QuietLocator(), mixed_judge, seed=0, round_idx=1).run(
+    mixed = await TournamentScheduler(
+        _QuietLocator(), mixed_judge, seed=0, round_idx=1, verify_indirect_losers=False
+    ).run(
         "q",
         [tiny, small, mid, big],
         {},

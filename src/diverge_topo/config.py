@@ -132,6 +132,8 @@ class RolloutConfig(_Strict):
     mask_winner_suffix_and_answer: bool = True
     enable_contradiction_rollback: bool = True
     preserve_majority_anchor: bool = True
+    preserve_challenge_anchor: bool = False
+    preserve_equal_size_anchor: bool = False
 
 
 class GraphConfig(_Strict):
@@ -152,9 +154,9 @@ class MethodConfig(_Strict):
     judge_max_tokens: int = 32768
     max_tie_challenges: int = 2
     challenge_chain_steps: int = 5
-    verify_indirect_losers: bool = False
+    verify_indirect_losers: bool = True
     enable_final_tiebreaker: bool = True
-    challenge_max_peers: int = 2
+    challenge_max_peers: int = 1
     final_readout: Literal[
         "last_winner_else_majority",
         "verdict_then_majority",

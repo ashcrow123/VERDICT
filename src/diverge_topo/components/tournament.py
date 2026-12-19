@@ -90,7 +90,7 @@ class TournamentScheduler:
         round_idx: int = 1,
         all_agent_ids: tuple[int, ...] = (),
         verdict_cache: VerdictCache | None = None,
-        verify_indirect_losers: bool = False,
+        verify_indirect_losers: bool = True,
     ) -> None:
         self.locator = locator
         self.judge = judge
