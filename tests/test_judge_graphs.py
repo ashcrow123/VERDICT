@@ -15,6 +15,7 @@ from tests.helpers import judge_json, locate_json, make_protocol, method, proble
 from diverge_topo.components.judge import (
     AnonymousStepJudge,
     BlindContextError,
+    VerdictCache,
     assert_rendered_blind,
     combine_choices,
     original_diverge_step,
@@ -24,6 +25,12 @@ from diverge_topo.config import GraphConfig, JudgeConfigModel
 from diverge_topo.domain.models import CallRole, DivergenceCrux, JudgeVerdict, OpinionGroup, ReasoningStep, Trajectory
 from diverge_topo.llm.base import LLMResponse
 from diverge_topo.llm.mock import MockLLMClient
+from diverge_topo.llm.structured_parser import (
+    extract_fault_location,
+    extract_fault_step_hint,
+    extract_loser_flaw,
+    extract_rationale,
+)
 from diverge_topo.protocols.graphs import (
     communication_edges,
     complete_adjacency,
@@ -124,6 +131,84 @@ async def test_blind_judge_strips_answers_and_can_skip_the_reverse_call(prompts)
     assert calls["n"] == 3
     with pytest.raises(BlindContextError):
         assert_rendered_blind(r"group size 4 and \boxed{1}")
+
+
+def test_rendered_blind_only_rejects_leaking_headers_and_boxed_answers():
+    assert_rendered_blind("Lagrange implies the order divides the group size.")
+    with pytest.raises(BlindContextError):
+        assert_rendered_blind("Group size A: 3")
+    with pytest.raises(BlindContextError):
+        assert_rendered_blind(r"derived value \boxed{42}")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("crux_step", "crux_step"),
+        ("downstream", "downstream"),
+        ("none", "none"),
+        ("somewhere_else", "none"),
+    ],
+)
+def test_extract_fault_location_accepts_only_protocol_values(raw, expected):
+    text = json.dumps({"fault_location": raw})
+    assert extract_fault_location(text) == expected
+
+
+def test_structured_parser_null_fields_return_empty_or_none():
+    text = json.dumps(
+        {
+            "rationale": None,
+            "loser_flaw": None,
+            "fault_location": None,
+            "fault_step_hint": None,
+        }
+    )
+    assert extract_rationale(text) == ""
+    assert extract_loser_flaw(text) == ""
+    assert extract_fault_location(text) == "none"
+    assert extract_fault_step_hint(text) == ""
+
+
+def test_anonymous_judge_prompt_chooses_error_free_side(prompts):
+    rendered = prompts.render(
+        "anonymous_judge.j2",
+        question="What is 1+1?",
+        consensus_prefix=("Start",),
+        option_a="Path A",
+        option_b="Path B",
+        show_group_size=False,
+        show_answer=False,
+    )
+    assert "fatal error on that side" not in rendered
+    assert (
+        "concrete, verifiable fatal error on the other (rejected) side and the chosen side has no evident fatal error"
+        in rendered
+    )
+
+
+def test_anonymous_judge_prompt_orders_audit_fields_before_choice(prompts):
+    rendered = prompts.render(
+        "anonymous_judge.j2",
+        question="What is 1+1?",
+        consensus_prefix=("Start",),
+        option_a="Path A",
+        option_b="Path B",
+        show_group_size=False,
+        show_answer=False,
+    )
+    assert 'Keep "rationale" concise' in rendered
+    assert "do not dump long scratchwork into JSON fields" in rendered
+    assert 'Ensure "choice" strictly agrees with "loser_flaw" and "fault_location"' in rendered
+    assert "Escape backslashes inside JSON strings" in rendered
+    assert "avoid unescaped double quotes" in rendered
+
+    schema_start = rendered.index('{"rationale":')
+    schema_line = rendered[schema_start:].splitlines()[0]
+    choice_pos = schema_line.index('"choice"')
+    for field in ('"rationale"', '"loser_flaw"', '"fault_location"', '"fault_step_hint"'):
+        assert field in schema_line
+        assert schema_line.index(field) < choice_pos
 
 
 def test_static_and_dynamic_graphs():
@@ -266,8 +351,18 @@ class _WaveClient:
         self._wave = asyncio.Event()
         self._lock = asyncio.Lock()
 
-    async def complete(self, messages, *, temperature, max_tokens, logprobs, role, agent_id=None):
-        del temperature, max_tokens, logprobs
+    async def complete(
+        self,
+        messages,
+        *,
+        temperature,
+        max_tokens,
+        logprobs,
+        role,
+        agent_id=None,
+        reasoning_effort=None,
+    ):
+        del temperature, max_tokens, logprobs, reasoning_effort
         async with self._lock:
             self.inflight += 1
             self.max_inflight = max(self.max_inflight, self.inflight)
@@ -526,6 +621,63 @@ async def test_same_endpoint_keeps_two_swap_rule(prompts):
 
 
 @pytest.mark.asyncio
+async def test_same_endpoint_swap_preserves_decisive_fault_and_clears_tie(prompts):
+    group_u, group_v = _pair(1, 3)
+
+    def audited(messages, role, agent_id):
+        del role, agent_id
+        option_a = between(messages[-1]["content"], "Option A:", "Option B:")
+        forward = STEP_U in option_a
+        return json.dumps(
+            {
+                "choice": "A" if forward else "B",
+                "rationale": "U has no fatal error",
+                "loser_flaw": "V divides by zero" if forward else "reverse evidence",
+                "fault_location": "downstream" if forward else "crux_step",
+                "fault_step_hint": "[Diverge 2]" if forward else "[Diverge 1]",
+            }
+        )
+
+    decisive = await _make_judge(MockLLMClient(audited), prompts).evaluate(
+        "Which continuation is valid?",
+        _claim_crux(),
+        group_u,
+        group_v,
+        raw_step_u=STEP_U,
+        raw_step_v=STEP_V,
+    )
+    assert decisive.outcome == "U_WINS"
+    assert decisive.loser_flaw == "V divides by zero"
+    assert decisive.fault_location == "downstream"
+    assert decisive.fault_step_hint == "[Diverge 2]"
+
+    def contradictory(messages, role, agent_id):
+        del messages, role, agent_id
+        return json.dumps(
+            {
+                "choice": "A",
+                "rationale": "position-biased",
+                "loser_flaw": "must be cleared",
+                "fault_location": "crux_step",
+                "fault_step_hint": "[Diverge 1]",
+            }
+        )
+
+    tied = await _make_judge(MockLLMClient(contradictory), prompts).evaluate(
+        "Which continuation is valid?",
+        _claim_crux(),
+        group_u,
+        group_v,
+        raw_step_u=STEP_U,
+        raw_step_v=STEP_V,
+    )
+    assert tied.outcome == "TIE"
+    assert tied.loser_flaw == ""
+    assert tied.fault_location == "none"
+    assert tied.fault_step_hint == ""
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("endpoints", [None, 1])
 async def test_fewer_than_two_endpoints_uses_two_swaps(prompts, endpoints):
     def always_a(messages, role, agent_id):
@@ -657,6 +809,63 @@ async def test_scheduler_prompts_use_original_steps_not_rewritten_claims(prompts
     assert "ORIGINAL_V_STEP" not in fallback_text
 
 
+@pytest.mark.asyncio
+async def test_scheduler_uses_post_chain_only_when_nonempty():
+    group_u, group_v = _pair(0, 1)
+    trajectories = {
+        0: _traj(0, ["shared", "ORIGINAL_U_STEP"]),
+        1: _traj(1, ["shared", "ORIGINAL_V_STEP"]),
+    }
+
+    class CaptureJudge:
+        def __init__(self):
+            self.inputs = []
+
+        async def evaluate(self, question, crux, left, right, **kwargs):
+            del question, crux, left, right
+            self.inputs.append((kwargs["raw_step_u"], kwargs["raw_step_v"]))
+            return JudgeVerdict(
+                "TIE",
+                None,
+                "indistinguishable",
+                "TIE",
+                "TIE",
+                fault_location="none",
+            )
+
+    chained = DivergenceCrux(
+        1,
+        2,
+        ("shared",),
+        2,
+        2,
+        "REWRITTEN_U_CLAIM",
+        "REWRITTEN_V_CLAIM",
+        "calculation_error",
+        u_post_chain=("U_CRUX", "U_LATER"),
+        v_post_chain=("V_CRUX", "V_LATER"),
+    )
+    chain_judge = CaptureJudge()
+    await TournamentScheduler(_FixedLocator(chained), chain_judge).run(
+        "q",
+        [group_u, group_v],
+        trajectories,
+    )
+    raw_u, raw_v = chain_judge.inputs[0]
+    assert raw_u == "[Diverge 1] U_CRUX\n[Diverge 2] U_LATER"
+    assert raw_v == "[Diverge 1] V_CRUX\n[Diverge 2] V_LATER"
+    assert "ORIGINAL_U_STEP" not in raw_u
+    assert "ORIGINAL_V_STEP" not in raw_v
+
+    empty_judge = CaptureJudge()
+    await TournamentScheduler(_FixedLocator(_claim_crux()), empty_judge).run(
+        "q",
+        [group_u, group_v],
+        trajectories,
+    )
+    assert set(empty_judge.inputs[0]) == {"ORIGINAL_U_STEP", "ORIGINAL_V_STEP"}
+
+
 def _third_party_client(third_forward: str, third_reverse: str, flaw: str):
     def handler(messages, role, agent_id):
         del role
@@ -744,6 +953,58 @@ async def test_third_party_tie_stays_tie_without_a_wider_window(prompts):
         assert "DOWNSTREAM_WINDOW" not in text
         assert text.count(STEP_U) >= 1
         assert text.count(STEP_V) >= 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("third_forward", "third_reverse", "flaw_forward", "flaw_reverse", "expected_outcome", "expected_flaw"),
+    [
+        ("A", "B", "", "reverse flaw", "U_WINS", "reverse flaw"),
+        ("B", "A", "forward flaw", "", "V_WINS", "forward flaw"),
+    ],
+)
+async def test_third_party_tiebreak_falls_back_to_other_ballot_flaw(
+    prompts,
+    third_forward,
+    third_reverse,
+    flaw_forward,
+    flaw_reverse,
+    expected_outcome,
+    expected_flaw,
+):
+    def handler(messages, role, agent_id):
+        del role
+        prompt = messages[-1]["content"]
+        option_a = between(prompt, "Option A:", "Option B:")
+        if agent_id not in {0, 1}:
+            if STEP_U in option_a and STEP_V not in option_a:
+                return json.dumps(
+                    {"choice": third_forward, "rationale": "tp-fwd", "loser_flaw": flaw_forward}
+                )
+            if STEP_V in option_a and STEP_U not in option_a:
+                return json.dumps(
+                    {"choice": third_reverse, "rationale": "tp-rev", "loser_flaw": flaw_reverse}
+                )
+            raise AssertionError(option_a)
+        own = STEP_U if agent_id == 0 else STEP_V
+        other = STEP_V if agent_id == 0 else STEP_U
+        choice = "A" if own in option_a and other not in option_a else "B"
+        return _choice_json(choice)
+
+    group_u, group_v = _pair(0, 1)
+    llm = _set_endpoints(MockLLMClient(handler), 4)
+    verdict = await _make_judge(llm, prompts).evaluate(
+        "Which continuation is valid?",
+        _claim_crux(),
+        group_u,
+        group_v,
+        raw_step_u=STEP_U,
+        raw_step_v=STEP_V,
+        all_agent_ids=(0, 1, 2, 3),
+        seed=0,
+    )
+    assert verdict.outcome == expected_outcome
+    assert verdict.loser_flaw == expected_flaw
 
 
 def _locate_payload() -> str:
@@ -871,7 +1132,9 @@ async def test_champion_change_replays_unplayed_losers_and_keeps_direct_reasons(
             (3, 1): _scripted_verdict("U_WINS", 3, "from-rematch", "flaw-rematch"),
         }
     )
-    result = await TournamentScheduler(_QuietLocator(), judge, seed=0, round_idx=1).run(
+    result = await TournamentScheduler(
+        _QuietLocator(), judge, seed=0, round_idx=1, verify_indirect_losers=True
+    ).run(
         "q",
         [big, mid, small],
         {},
@@ -894,7 +1157,9 @@ async def test_champion_change_replays_unplayed_losers_and_keeps_direct_reasons(
             (3, 1): _scripted_verdict("TIE", None, "rematch-tie", "tie-flaw"),
         }
     )
-    tied_result = await TournamentScheduler(_QuietLocator(), tied, seed=0, round_idx=1).run(
+    tied_result = await TournamentScheduler(
+        _QuietLocator(), tied, seed=0, round_idx=1, verify_indirect_losers=True
+    ).run(
         "q",
         [big, mid, small],
         {},
@@ -904,6 +1169,167 @@ async def test_champion_change_replays_unplayed_losers_and_keeps_direct_reasons(
     assert {edge.group_target for edge in tied_result.edges} == {2}
     assert tied_result.rationale_for(2) == "from-mid-small"
     assert tied_result.loser_flaw_for(2) == "flaw-mid-small"
+
+
+@pytest.mark.asyncio
+async def test_tournament_caps_matches_at_k_minus_one_by_default():
+    big = _sized(1, (0, 1, 2, 3), 0.1)
+    mid = _sized(2, (4, 5, 6), 0.2)
+    small = _sized(3, (7, 8), 0.3)
+    tiny = _sized(4, (9,), 0.4)
+
+    chain_judge = _TableJudge(
+        {
+            (1, 2): _scripted_verdict("V_WINS", 2, "mid-beats-big", "big-flaw"),
+            (2, 3): _scripted_verdict("V_WINS", 3, "small-beats-mid", "mid-flaw"),
+            (3, 4): _scripted_verdict("V_WINS", 4, "tiny-beats-small", "small-flaw"),
+        }
+    )
+    result = await TournamentScheduler(_QuietLocator(), chain_judge, seed=0, round_idx=1).run(
+        "q",
+        [tiny, small, mid, big],
+        {},
+    )
+    assert len(result.matches) <= 3
+    assert len(chain_judge.calls) == 3
+    assert result.winner_group is not None
+    assert result.winner_group.group_id == 4
+    assert {g.group_id for g in result.defeated_groups} == {3}
+    assert {edge.group_target for edge in result.edges} == {3}
+
+    mixed_judge = _TableJudge(
+        {
+            (1, 2): _scripted_verdict("U_WINS", 1, "big-beats-mid", "mid-flaw"),
+            (1, 3): _scripted_verdict("V_WINS", 3, "small-beats-big", "big-flaw"),
+            (3, 4): _scripted_verdict("U_WINS", 3, "small-beats-tiny", "tiny-flaw"),
+        }
+    )
+    mixed = await TournamentScheduler(_QuietLocator(), mixed_judge, seed=0, round_idx=1).run(
+        "q",
+        [tiny, small, mid, big],
+        {},
+    )
+    assert len(mixed.matches) <= 3
+    assert mixed.winner_group is not None
+    assert mixed.winner_group.group_id == 3
+    assert {g.group_id for g in mixed.defeated_groups} == {1, 4}
+    assert {edge.group_target for edge in mixed.edges} == {1, 4}
+
+
+def test_verdict_cache_forward_and_reverse_flip():
+    backing: dict[str, dict] = {}
+    writer = VerdictCache(backing=backing)
+    group_u = _group(10, 0, "u")
+    group_v = _group(20, 1, "v")
+
+    decisive = JudgeVerdict(
+        outcome="U_WINS",
+        winner_group=10,
+        rationale="u is sound",
+        forward_choice="A",
+        reverse_choice="B",
+        u_forward_choice="A",
+        u_reverse_choice="B",
+        v_forward_choice="B",
+        v_reverse_choice="A",
+        score_u=3,
+        score_v=0,
+        third_party_agent_id=2,
+        third_party_forward_choice="A",
+        third_party_reverse_choice="B",
+        loser_flaw="sign error in v",
+        fault_location="downstream",
+        fault_step_hint="[Diverge 2]",
+    )
+    tie_verdict = JudgeVerdict(
+        outcome="TIE",
+        winner_group=None,
+        rationale="both valid",
+        forward_choice="A",
+        reverse_choice="A",
+        u_forward_choice="A",
+        u_reverse_choice="B",
+        v_forward_choice="A",
+        v_reverse_choice="B",
+        score_u=1,
+        score_v=1,
+        third_party_agent_id=3,
+        third_party_forward_choice="TIE",
+        third_party_reverse_choice="A",
+        loser_flaw="",
+        fault_location="none",
+        fault_step_hint="",
+    )
+    writer.put_by_fingerprints("hu", "hv", decisive)
+    writer.put_by_fingerprints("ht1", "ht2", tie_verdict)
+
+    reloaded = VerdictCache(backing=json.loads(json.dumps(backing)))
+    direct = reloaded.get_by_fingerprints("hu", "hv", _group(100, 0, "a"), _group(200, 1, "b"))
+    assert direct is not None
+    assert direct.outcome == "U_WINS"
+    assert direct.winner_group == 100
+    assert direct.forward_choice == "A"
+    assert direct.reverse_choice == "B"
+    assert direct.u_forward_choice == "A"
+    assert direct.u_reverse_choice == "B"
+    assert direct.v_forward_choice == "B"
+    assert direct.v_reverse_choice == "A"
+    assert direct.score_u == 3
+    assert direct.score_v == 0
+    assert direct.third_party_agent_id == 2
+    assert direct.third_party_forward_choice == "A"
+    assert direct.third_party_reverse_choice == "B"
+    assert direct.rationale == "u is sound"
+    assert direct.loser_flaw == "sign error in v"
+    assert direct.fault_location == "downstream"
+    assert direct.fault_step_hint == "[Diverge 2]"
+
+    flipped = reloaded.get_by_fingerprints("hv", "hu", _group(300, 1, "b"), _group(400, 0, "a"))
+    assert flipped is not None
+    assert flipped.outcome == "V_WINS"
+    assert flipped.winner_group == 400
+    assert flipped.forward_choice == "B"
+    assert flipped.reverse_choice == "A"
+    assert flipped.u_forward_choice == "B"
+    assert flipped.u_reverse_choice == "A"
+    assert flipped.v_forward_choice == "A"
+    assert flipped.v_reverse_choice == "B"
+    assert flipped.score_u == 0
+    assert flipped.score_v == 3
+    assert flipped.third_party_agent_id == 2
+    assert flipped.third_party_forward_choice == "B"
+    assert flipped.third_party_reverse_choice == "A"
+    assert flipped.rationale == "u is sound"
+    assert flipped.loser_flaw == "sign error in v"
+    assert flipped.fault_location == "downstream"
+    assert flipped.fault_step_hint == "[Diverge 2]"
+
+    flipped_v = JudgeVerdict(
+        outcome="V_WINS",
+        winner_group=20,
+        rationale="v wins",
+        forward_choice="B",
+        reverse_choice="A",
+    )
+    reloaded.put_by_fingerprints("hx", "hy", flipped_v)
+    back_to_u = reloaded.get_by_fingerprints("hy", "hx", group_v, group_u)
+    assert back_to_u is not None
+    assert back_to_u.outcome == "U_WINS"
+    assert back_to_u.winner_group == group_v.group_id
+
+    flipped_tie = reloaded.get_by_fingerprints("ht2", "ht1", group_v, group_u)
+    assert flipped_tie is not None
+    assert flipped_tie.outcome == "TIE"
+    assert flipped_tie.winner_group is None
+    assert flipped_tie.third_party_forward_choice == "A"
+    assert flipped_tie.third_party_reverse_choice == "TIE"
+    assert flipped_tie.rationale == "both valid"
+    assert flipped_tie.third_party_agent_id == 3
+    assert flipped_tie.loser_flaw == ""
+    assert flipped_tie.fault_location == "none"
+    assert flipped_tie.fault_step_hint == ""
+
+    assert reloaded.get_by_fingerprints("unknown", "hu", group_u, group_v) is None
 
 
 @pytest.mark.asyncio
@@ -967,3 +1393,83 @@ async def test_abl_no_truncate_exposes_downstream_without_leaking_the_packet(pro
     )
     assert "LATER_WIN" in opened_packet
     assert r"\boxed{42}" in opened_packet
+
+
+@pytest.mark.asyncio
+async def test_judge_once_downgrades_contradictory_and_empty_audits_but_preserves_valid_decisive(
+    prompts,
+):
+    group_u, group_v = _pair(0, 1)
+
+    async def run_single(payload: str, *, symmetric_swap: bool = False):
+        def handler(messages, role, agent_id):
+            del messages, role, agent_id
+            return payload
+
+        client = MockLLMClient(handler)
+        return await _make_judge(
+            client, prompts, symmetric_swap=symmetric_swap
+        ).evaluate(
+            "Which continuation is valid?",
+            _claim_crux(),
+            group_u,
+            group_v,
+            raw_step_u=STEP_U,
+            raw_step_v=STEP_V,
+        )
+
+    # 1. Self-contradictory output: explicit fault_location="none" with no flaw/hint -> TIE.
+    contradictory = json.dumps(
+        {
+            "rationale": "Both paths look plausible upon closer inspection. Therefore TIE.",
+            "loser_flaw": "",
+            "fault_location": "none",
+            "fault_step_hint": "",
+            "choice": "A",
+        }
+    )
+    verdict_single = await run_single(contradictory, symmetric_swap=False)
+    assert verdict_single.outcome == "TIE"
+    assert verdict_single.forward_choice == "TIE"
+    assert verdict_single.reverse_choice == "SKIPPED"
+    assert verdict_single.loser_flaw == ""
+    assert verdict_single.fault_location == "none"
+    assert verdict_single.fault_step_hint == ""
+
+    verdict_swap = await run_single(contradictory, symmetric_swap=True)
+    assert verdict_swap.outcome == "TIE"
+    assert verdict_swap.forward_choice == "TIE"
+    assert verdict_swap.reverse_choice == "TIE"
+
+    # 2. Completely empty audit -> TIE.
+    empty_audit = json.dumps({"choice": "A"})
+    verdict_empty = await run_single(empty_audit, symmetric_swap=False)
+    assert verdict_empty.outcome == "TIE"
+    assert verdict_empty.forward_choice == "TIE"
+    assert verdict_empty.loser_flaw == ""
+    assert verdict_empty.fault_location == "none"
+    assert verdict_empty.fault_step_hint == ""
+
+    # 3. Explicit fault_location="none" BUT non-empty loser_flaw -> preserved.
+    with_flaw = json.dumps(
+        {
+            "rationale": "Option B makes an invalid assumption.",
+            "loser_flaw": "Option B divides by zero",
+            "fault_location": "none",
+            "fault_step_hint": "",
+            "choice": "A",
+        }
+    )
+    verdict_flaw = await run_single(with_flaw, symmetric_swap=False)
+    assert verdict_flaw.outcome == "U_WINS"
+    assert verdict_flaw.forward_choice == "A"
+    assert verdict_flaw.winner_group == group_u.group_id
+    assert verdict_flaw.loser_flaw == "Option B divides by zero"
+    assert verdict_flaw.fault_location == "none"
+
+    # 4. Minimal mock with rationale and no fault_location key -> preserved U_WINS.
+    minimal = json.dumps({"choice": "A", "rationale": "picked A"})
+    verdict_minimal = await run_single(minimal, symmetric_swap=False)
+    assert verdict_minimal.outcome == "U_WINS"
+    assert verdict_minimal.forward_choice == "A"
+    assert verdict_minimal.winner_group == group_u.group_id

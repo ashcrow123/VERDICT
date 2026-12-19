@@ -1,5 +1,5 @@
-Compare two candidate next steps. You do not know who wrote them, how many solvers support them, or what final answer either side reaches.
-Use only the question, the shared prefix, and the two candidate steps.
+Audit two anonymous reasoning paths. You do not know their authors, how many solvers favor either path, or either final answer.
+Use only the question, the shared prefix, and the two options below. Each option is a compact chain of key derivation steps from the divergence point onward.
 
 Question:
 {{ question }}
@@ -25,6 +25,11 @@ Candidate answer A: {{ answer_a }}
 Candidate answer B: {{ answer_b }}
 {% endif %}
 
-Choose which step is the valid continuation. If they are equivalent or you cannot tell, choose TIE.
-Return JSON only:
-{"choice": "A" | "B" | "TIE", "rationale": "one short sentence", "loser_flaw": "one short sentence on the specific error in the rejected step, or empty string if TIE"}
+Choose Option A or Option B only when you can identify a concrete, verifiable fatal error on the other (rejected) side and the chosen side has no evident fatal error. Qualifying errors include arithmetic mistakes, misuse of algebra or a theorem, omission of a stated constraint or boundary case, and a logical leap that produces a contradiction.
+
+Do not prefer a path because it is longer or more polished. If both paths are reasonable, both contain fatal errors, or no concrete fatal error can be verified, you must choose TIE.
+
+For a decisive choice, set fault_location to "crux_step" when the error is at the first divergent step and to "downstream" when it occurs later in the compact chain. For TIE, set fault_location to "none" and leave both loser_flaw and fault_step_hint empty.
+Keep "rationale" concise (2–4 sentences summarizing the verification—do not dump long scratchwork into JSON fields). Ensure "choice" strictly agrees with "loser_flaw" and "fault_location". Escape backslashes inside JSON strings (e.g. \\frac) and avoid unescaped double quotes.
+Return JSON only (write the audit fields first, and decide "choice" last):
+{"rationale": "2-4 concise sentences auditing Option A vs Option B", "loser_flaw": "... or empty if TIE", "fault_location": "crux_step"|"downstream"|"none", "fault_step_hint": "[Diverge k] + brief quote of faulty step, or empty if TIE", "choice": "A"|"B"|"TIE"}

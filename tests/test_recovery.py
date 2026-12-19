@@ -15,11 +15,19 @@ import pytest
 
 from diverge_topo.cli import _load_logs
 from diverge_topo.components.embeddings import OpenAIEmbeddingClient
+from diverge_topo.components.tournament import MatchRecord
 from diverge_topo.config import RetryConfig, load_experiment
+from diverge_topo.domain.models import (
+    CorrectionPacket,
+    DivergenceCrux,
+    JudgeVerdict,
+    OpinionGroup,
+)
 from diverge_topo.llm.middlewares import DiskCacheClient, RateLimitedClient
 from diverge_topo.llm.mock import MockLLMClient
 from diverge_topo.paths import project_root
 from diverge_topo.protocols.base import EpisodeScratch, scratch_from_dict, scratch_to_dict
+from diverge_topo.protocols.snapshot import make_snapshot
 from diverge_topo.runner.checkpoint import CheckpointStore
 from diverge_topo.runner.fingerprint import ConfigDriftError, ensure_fingerprint
 from diverge_topo.runner.rollout_cache import SharedRolloutCache
@@ -79,6 +87,127 @@ def test_scratch_roundtrip_keeps_matrix_and_scores():
     bare = scratch_from_dict({})
     assert bare.verdict_net_scores == {}
     assert bare.hard_vetoed_answers == {}
+
+
+def test_scratch_roundtrip_keeps_v2_tie_state_and_old_data_defaults():
+    scratch = EpisodeScratch(
+        direct_match_net={"left:right": 1.5, "right:left": -0.25},
+        tie_challenge_rounds=2,
+        last_tie_signature="left|right",
+        stagnant_correction_pairs={"42|||7": 1, "10|||20": 2},
+    )
+    restored = scratch_from_dict(json.loads(json.dumps(scratch_to_dict(scratch))))
+    assert restored.direct_match_net == {"left:right": 1.5, "right:left": -0.25}
+    assert restored.tie_challenge_rounds == 2
+    assert restored.last_tie_signature == "left|right"
+    assert restored.stagnant_correction_pairs == {"42|||7": 1, "10|||20": 2}
+
+    restored_old = scratch_from_dict({})
+    assert restored_old.direct_match_net == {}
+    assert restored_old.tie_challenge_rounds == 0
+    assert restored_old.last_tie_signature == ""
+    assert restored_old.stagnant_correction_pairs == {}
+
+
+def test_scratch_roundtrip_keeps_v4_caches_and_dedup_pairs():
+    crux_entry = {
+        "consensus_prefix": ["shared step"],
+        "u_diverge_step_idx": 2,
+        "v_diverge_step_idx": 3,
+        "step_u_crux": "u step",
+        "step_v_crux": "v step",
+        "divergence_category": "calculation_error",
+        "locator_agent_id": 2,
+        "u_post_chain": ["u1", "u2"],
+        "v_post_chain": ["v1"],
+        "u_challenge_to_v": "why?",
+        "v_challenge_to_u": "check sign",
+    }
+    verdict_entry = {
+        "outcome": "U_WINS",
+        "rationale": "valid algebra",
+        "forward_choice": "A",
+        "reverse_choice": "B",
+        "u_forward_choice": "A",
+        "u_reverse_choice": "B",
+        "v_forward_choice": "B",
+        "v_reverse_choice": "A",
+        "score_u": 3,
+        "score_v": 0,
+        "third_party_agent_id": None,
+        "third_party_forward_choice": "",
+        "third_party_reverse_choice": "",
+        "loser_flaw": "bad sign",
+        "fault_location": "crux_step",
+        "fault_step_hint": "[Diverge 1]",
+    }
+    scratch = EpisodeScratch(
+        crux_cache={"aaaa|||bbbb": crux_entry},
+        verdict_cache={"aaaa|||bbbb": verdict_entry},
+        scored_verdict_pairs={"aaaa|||bbbb", "cccc|||dddd"},
+    )
+    raw = json.loads(json.dumps(scratch_to_dict(scratch)))
+    restored = scratch_from_dict(raw)
+    assert restored.crux_cache == {"aaaa|||bbbb": crux_entry}
+    assert restored.verdict_cache == {"aaaa|||bbbb": verdict_entry}
+    assert restored.scored_verdict_pairs == {"aaaa|||bbbb", "cccc|||dddd"}
+
+    bare = scratch_from_dict({})
+    assert bare.crux_cache == {}
+    assert bare.verdict_cache == {}
+    assert bare.scored_verdict_pairs == set()
+
+
+def test_v2_model_defaults_and_optional_post_groups_snapshot():
+    crux = DivergenceCrux(1, 2, ("shared",), 2, 2, "left", "right")
+    assert crux.u_post_chain == ()
+    assert crux.v_post_chain == ()
+    assert crux.u_challenge_to_v == ""
+    assert crux.v_challenge_to_u == ""
+
+    verdict = JudgeVerdict("U_WINS", 1, "left wins", "A", "B")
+    assert verdict.fault_location == "crux_step"
+    assert verdict.fault_step_hint == ""
+
+    packet = CorrectionPacket(0, 1, 2, ("shared",), "verified", "because")
+    assert packet.mode == "replace_crux"
+    assert packet.loser_self_summary == ""
+    assert packet.fault_step_hint == ""
+
+    class _Matcher:
+        def matches_gold(self, answer, gold):
+            return answer == gold
+
+    initial_groups = [OpinionGroup(1, "initial", (0,), 0, 1.0)]
+    evolved_groups = [OpinionGroup(2, "evolved", (1,), 1, 2.0)]
+    snapshot_verdict = JudgeVerdict(
+        "U_WINS",
+        1,
+        "left wins",
+        "A",
+        "B",
+        fault_location="downstream",
+        fault_step_hint="step 4",
+    )
+    kwargs = {
+        "round_idx": 1,
+        "trajectories": [],
+        "groups": initial_groups,
+        "edges": [],
+        "matches": [MatchRecord(1, 2, snapshot_verdict, crux)],
+        "vetoed_pairs": [],
+        "early_stop": False,
+        "stop_reason": "",
+        "gold_answer": "initial",
+        "matcher": _Matcher(),
+    }
+    without_post = make_snapshot(**kwargs)
+    assert "post_groups" not in without_post
+    with_post = make_snapshot(**kwargs, post_groups=evolved_groups)
+    assert [row["canonical_answer"] for row in with_post["groups"]] == ["initial"]
+    assert [row["canonical_answer"] for row in with_post["post_groups"]] == ["evolved"]
+    assert with_post["verdicts"][0]["fault_location"] == "downstream"
+    assert with_post["verdicts"][0]["fault_step_hint"] == "step 4"
 
 
 @pytest.mark.asyncio

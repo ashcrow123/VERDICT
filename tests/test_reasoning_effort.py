@@ -1,6 +1,8 @@
-"""对话补全默认带上低思考强度。"""
+"""对话补全默认带上低思考强度，并支持按次覆盖。"""
 
-from diverge_topo.config import ModelConfig, ModelEndpoint, load_experiment
+from diverge_topo.config import CacheConfig, ModelConfig, ModelEndpoint, load_experiment
+from diverge_topo.domain.models import CallRole
+from diverge_topo.llm.middlewares import DiskCacheClient
 from diverge_topo.llm.openai_compat import chat_params
 from diverge_topo.paths import project_root
 
@@ -29,6 +31,82 @@ def test_chat_params_omit_effort_when_unset():
     assert "reasoning_effort" not in params
 
 
+def test_chat_params_override_endpoint_effort():
+    endpoint = ModelEndpoint(name="qwen", model="qwen3.7-plus", reasoning_effort="low")
+    params = chat_params(
+        endpoint,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=32,
+        logprobs=False,
+        reasoning_effort="none",
+    )
+    assert params["reasoning_effort"] == "none"
+
+
+def test_chat_params_ignore_override_when_endpoint_effort_is_unset():
+    endpoint = ModelEndpoint(name="gpt", model="gpt-4.1-mini", reasoning_effort=None)
+    params = chat_params(
+        endpoint,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=32,
+        logprobs=False,
+        reasoning_effort="none",
+    )
+    assert "reasoning_effort" not in params
+
+
+def test_disk_cache_key_uses_effective_reasoning_effort():
+    messages = [{"role": "user", "content": "hi"}]
+    cache_config = CacheConfig(enabled=False)
+    supported = DiskCacheClient(
+        None,
+        cache_config,
+        model="qwen3.7-plus",
+        reasoning_effort="low",
+    )
+    default_key = supported._key(
+        messages,
+        0.0,
+        32,
+        False,
+        CallRole.ANONYMOUS_JUDGE,
+    )
+    overridden_key = supported._key(
+        messages,
+        0.0,
+        32,
+        False,
+        CallRole.ANONYMOUS_JUDGE,
+        reasoning_effort="none",
+    )
+    assert default_key != overridden_key
+
+    unsupported = DiskCacheClient(
+        None,
+        cache_config,
+        model="gpt-4.1-mini",
+        reasoning_effort=None,
+    )
+    unsupported_default_key = unsupported._key(
+        messages,
+        0.0,
+        32,
+        False,
+        CallRole.ANONYMOUS_JUDGE,
+    )
+    unsupported_override_key = unsupported._key(
+        messages,
+        0.0,
+        32,
+        False,
+        CallRole.ANONYMOUS_JUDGE,
+        reasoning_effort="none",
+    )
+    assert unsupported_default_key == unsupported_override_key
+
+
 def test_model_configs_set_low_effort_except_gpt41_mini():
     root = project_root()
     base = root / "configs/base.yaml"
@@ -42,3 +120,23 @@ def test_model_configs_set_low_effort_except_gpt41_mini():
     efforts = [item.reasoning_effort for item in pool.model.endpoints()]
     assert efforts == ["low", "low", "low", "low"]
     assert ModelConfig(name="plain", model="deepseek-v4-pro").reasoning_effort == "low"
+
+
+def test_diverge_topo_method_config_reasoning_and_token_budgets():
+    root = project_root()
+    exp = load_experiment(
+        root / "configs/base.yaml",
+        root / "configs/methods/diverge_topo.yaml",
+        root / "configs/models/qwen3_open.yaml",
+        root / "configs/datasets/math500.yaml",
+    )
+    assert exp.method.control_reasoning_effort == "none"
+    assert exp.method.control_max_tokens == 4096
+    assert exp.method.judge_reasoning_effort == "low"
+    assert exp.method.judge_max_tokens == 32768
+    assert exp.method.max_tie_challenges == 2
+    assert exp.method.challenge_chain_steps == 5
+    assert exp.method.max_rounds == 5
+    assert exp.method.verify_indirect_losers is False
+    assert exp.method.enable_final_tiebreaker is True
+    assert exp.method.challenge_max_peers == 2

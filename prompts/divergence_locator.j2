@@ -1,6 +1,12 @@
 Locate the first real divergence between two solutions of the same problem.
 Step numbers may be asynchronous: a merged step in one solution can correspond to several steps in the other.
-Ignore any text after the first divergent step. Do not treat a different wording of the same claim as a divergence.
+Do not treat a different wording of the same claim as a divergence.
+Identify the first substantive divergence, then summarize 3–5 concise key reasoning nodes
+from each solution starting at that divergence. Each node must be 1–2 sentences and
+must exclude the final answer and any \boxed{} expression.
+Preserve concrete constructions, explicit examples/counterexamples, small-case numerical checks (e.g., n=2 or n=3), and key intermediate formulas/values inside the nodes—do not abstract away verifiable concrete evidence into vague prose. Still strictly exclude the final answer and any \boxed{} expression.
+Also provide one concise challenge from U to V and one from V to U, focused on the
+specific unsupported inference, calculation, or omitted premise in the other solution (no final answer or \boxed{}).
 
 Question:
 {{ question }}
@@ -18,5 +24,9 @@ Return JSON only:
   "consensus_summary_steps": ["shared prefix step"],
   "u_crux_claim": "the first divergent claim of U, without the final answer",
   "v_crux_claim": "the first divergent claim of V, without the final answer",
+  "u_post_chain": ["U key node 1", "U key node 2", "U key node 3"],
+  "v_post_chain": ["V key node 1", "V key node 2", "V key node 3"],
+  "u_challenge_to_v": "U's concise challenge to V (no final answer or \boxed{})",
+  "v_challenge_to_u": "V's concise challenge to U (no final answer or \boxed{})",
   "divergence_type": "calculation_error | logic_fallacy | premise_omission | alternative_valid_path"
 }

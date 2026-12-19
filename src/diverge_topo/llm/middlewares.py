@@ -56,7 +56,17 @@ class RateLimitedClient:
         self.limit = max(1, limit)
         self._sem = asyncio.Semaphore(self.limit)
 
-    async def complete(self, messages, *, temperature, max_tokens, logprobs, role, agent_id=None):
+    async def complete(
+        self,
+        messages,
+        *,
+        temperature,
+        max_tokens,
+        logprobs,
+        role,
+        agent_id=None,
+        reasoning_effort: str | None = None,
+    ):
         async with self._sem:
             return await self.inner.complete(
                 messages,
@@ -65,6 +75,7 @@ class RateLimitedClient:
                 logprobs=logprobs,
                 role=role,
                 agent_id=agent_id,
+                reasoning_effort=reasoning_effort,
             )
 
 
@@ -74,7 +85,17 @@ class RetryingClient:
         self.retry = retry
         self._errors = retryable_exceptions()
 
-    async def complete(self, messages, *, temperature, max_tokens, logprobs, role, agent_id=None):
+    async def complete(
+        self,
+        messages,
+        *,
+        temperature,
+        max_tokens,
+        logprobs,
+        role,
+        agent_id=None,
+        reasoning_effort: str | None = None,
+    ):
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(max(1, self.retry.max_attempts)),
             wait=wait_exponential(multiplier=1, min=self.retry.min_wait, max=self.retry.max_wait),
@@ -89,6 +110,7 @@ class RetryingClient:
                     logprobs=logprobs,
                     role=role,
                     agent_id=agent_id,
+                    reasoning_effort=reasoning_effort,
                 )
         raise RuntimeError("retry loop exited without a response")
 
@@ -97,7 +119,17 @@ class TelemetryClient:
     def __init__(self, inner) -> None:
         self.inner = inner
 
-    async def complete(self, messages, *, temperature, max_tokens, logprobs, role, agent_id=None):
+    async def complete(
+        self,
+        messages,
+        *,
+        temperature,
+        max_tokens,
+        logprobs,
+        role,
+        agent_id=None,
+        reasoning_effort: str | None = None,
+    ):
         response = await self.inner.complete(
             messages,
             temperature=temperature,
@@ -105,6 +137,7 @@ class TelemetryClient:
             logprobs=logprobs,
             role=role,
             agent_id=agent_id,
+            reasoning_effort=reasoning_effort,
         )
         ledger = current_ledger()
         if ledger is not None and not response.cached:
@@ -127,7 +160,18 @@ class DiskCacheClient:
         self.directory.mkdir(parents=True, exist_ok=True)
         return self.directory / f"{key}.json"
 
-    def _key(self, messages, temperature, max_tokens, logprobs, role: CallRole) -> str:
+    def _key(
+        self,
+        messages,
+        temperature,
+        max_tokens,
+        logprobs,
+        role: CallRole,
+        reasoning_effort: str | None = None,
+    ) -> str:
+        effective_reasoning_effort = self.reasoning_effort
+        if reasoning_effort is not None and self.reasoning_effort is not None:
+            effective_reasoning_effort = reasoning_effort
         payload = {
             "model": self.model,
             "messages": messages,
@@ -135,16 +179,35 @@ class DiskCacheClient:
             "max_tokens": max_tokens,
             "logprobs": logprobs,
             "role": role.value,
-            "reasoning_effort": self.reasoning_effort,
+            "reasoning_effort": effective_reasoning_effort,
         }
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-    async def complete(self, messages, *, temperature, max_tokens, logprobs, role, agent_id=None):
+    async def complete(
+        self,
+        messages,
+        *,
+        temperature,
+        max_tokens,
+        logprobs,
+        role,
+        agent_id=None,
+        reasoning_effort: str | None = None,
+    ):
         use_cache = self.enabled and temperature == 0.0 and self.directory is not None
         path = None
         if use_cache:
-            path = self._path(self._key(messages, temperature, max_tokens, logprobs, role))
+            path = self._path(
+                self._key(
+                    messages,
+                    temperature,
+                    max_tokens,
+                    logprobs,
+                    role,
+                    reasoning_effort,
+                )
+            )
             data = read_json_object(path)
             if data is not None:
                 try:
@@ -175,6 +238,7 @@ class DiskCacheClient:
             logprobs=logprobs,
             role=role,
             agent_id=agent_id,
+            reasoning_effort=reasoning_effort,
         )
         if use_cache and path is not None:
             atomic_write_json(
@@ -202,7 +266,17 @@ class LLMRouter:
         self.clients = clients
         self.endpoints = endpoints
 
-    async def complete(self, messages, *, temperature, max_tokens, logprobs, role, agent_id=None):
+    async def complete(
+        self,
+        messages,
+        *,
+        temperature,
+        max_tokens,
+        logprobs,
+        role,
+        agent_id=None,
+        reasoning_effort: str | None = None,
+    ):
         index = 0 if agent_id is None else int(agent_id) % len(self.clients)
         endpoint = self.endpoints[index]
         use_logprobs = bool(logprobs and endpoint.supports_logprobs)
@@ -213,4 +287,5 @@ class LLMRouter:
             logprobs=use_logprobs,
             role=role,
             agent_id=agent_id,
+            reasoning_effort=reasoning_effort,
         )

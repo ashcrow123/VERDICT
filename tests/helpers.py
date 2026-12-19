@@ -36,6 +36,7 @@ def make_protocol(
     ask_logprobs: bool = True,
     seed: int = 0,
     continue_prompt: str = "breakpoint_continue.j2",
+    max_tokens: int = 512,
 ):
     return cls(
         llm=llm,
@@ -46,7 +47,7 @@ def make_protocol(
         dataset_name="math",
         seed=seed,
         rollout_cache=cache,
-        max_tokens=512,
+        max_tokens=max_tokens,
         ask_logprobs=ask_logprobs,
         continue_prompt=continue_prompt,
     )

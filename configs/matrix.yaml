@@ -6,8 +6,8 @@ datasets:
   - configs/datasets/smallmath.yaml
   - configs/datasets/omni_math_rule.yaml
 methods:
-  - configs/methods/mad_full.yaml
-  - configs/methods/free_mad.yaml
-  - configs/methods/reconcile.yaml
-  - configs/methods/agent_prune.yaml
+  # - configs/methods/mad_full.yaml
+  # - configs/methods/free_mad.yaml
+  # - configs/methods/reconcile.yaml
+  # - configs/methods/agent_prune.yaml
   - configs/methods/diverge_topo.yaml

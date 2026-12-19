@@ -317,7 +317,11 @@ async def test_episode_records_minority_logprob_group_on_a_tie(prompts):
         DivergeTopoProtocol,
         _tie_client({0: 0.0, 1: -3.0, 2: -3.0, 3: -3.0}),
         prompts,
-        method(num_agents=4, final_readout="logprob_group"),
+        method(
+            num_agents=4,
+            final_readout="logprob_group",
+            max_tie_challenges=0,
+        ),
     )
     episode = await protocol.run(problem("1"))
     assert episode.stop_reason == "tie"
@@ -347,7 +351,11 @@ async def test_episode_equal_logprob_choice_follows_problem_id(prompts):
             DivergeTopoProtocol,
             client,
             prompts,
-            method(num_agents=2, final_readout="logprob_group"),
+            method(
+                num_agents=2,
+                final_readout="logprob_group",
+                max_tie_challenges=0,
+            ),
             seed=0,
         )
         return protocol.run(problem("1", sample_id))
@@ -379,7 +387,11 @@ async def test_episode_without_logprobs_uses_majority_and_representative_steps(p
         DivergeTopoProtocol,
         _tie_client(None),
         prompts,
-        method(num_agents=4, final_readout="logprob_group"),
+        method(
+            num_agents=4,
+            final_readout="logprob_group",
+            max_tie_challenges=0,
+        ),
         ask_logprobs=False,
     )
     episode = await protocol.run(problem("7", "no-logprob"))
@@ -410,7 +422,11 @@ async def test_last_winner_episode_keeps_majority_on_tie_and_champion_at_max_rou
         DivergeTopoProtocol,
         _tie_client({0: 0.0, 1: -3.0, 2: -3.0, 3: -3.0}),
         prompts,
-        method(num_agents=4, final_readout="last_winner_else_majority"),
+        method(
+            num_agents=4,
+            final_readout="last_winner_else_majority",
+            max_tie_challenges=0,
+        ),
     ).run(problem("7"))
     assert tie.stop_reason == "tie"
     assert tie.final_answer == "7"
@@ -419,8 +435,12 @@ async def test_last_winner_episode_keeps_majority_on_tie_and_champion_at_max_rou
     assert tie.final_steps is None
     assert tie.final_representative_id is None
 
-    answers = {0: ("CORRECT_STEP", "42")}
-    answers.update({agent_id: ("WRONG_STEP", "7") for agent_id in range(1, 4)})
+    answers = {
+        0: ("CORRECT_STEP", "42"),
+        1: ("WRONG_STEP personalized path", "7"),
+        2: ("WRONG_STEP", "7"),
+        3: ("WRONG_STEP", "7"),
+    }
     logprobs = {0: -5.0, 1: -0.1, 2: -0.5, 3: -0.8}
 
     def champion_client():

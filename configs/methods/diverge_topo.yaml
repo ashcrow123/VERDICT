@@ -4,6 +4,15 @@ max_rounds: 5
 rollout_temperature: 0.7
 locate_temperature: 0.0
 judge_temperature: 0.0
+control_reasoning_effort: none
+control_max_tokens: 4096
+judge_reasoning_effort: low
+judge_max_tokens: 32768
+max_tie_challenges: 2
+challenge_chain_steps: 5
+verify_indirect_losers: false
+enable_final_tiebreaker: true
+challenge_max_peers: 2
 final_readout: verdict_then_majority
 grouping:
   enabled: true
@@ -18,6 +27,7 @@ judge:
 rollout:
   mask_winner_suffix_and_answer: true
   enable_contradiction_rollback: true
+  preserve_majority_anchor: true
 graph:
   type: complete
   degree: 2

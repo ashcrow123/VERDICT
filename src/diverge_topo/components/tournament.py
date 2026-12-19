@@ -5,8 +5,8 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from diverge_topo.components.divergence import DivergenceLocator
-from diverge_topo.components.judge import AnonymousStepJudge, original_diverge_step
+from diverge_topo.components.divergence import DivergenceLocator, trajectory_fingerprint
+from diverge_topo.components.judge import AnonymousStepJudge, VerdictCache, original_diverge_step
 from diverge_topo.domain.models import DivergenceCrux, JudgeVerdict, OpinionGroup, Trajectory
 from diverge_topo.domain.topology import DirectedEdge, DirectedGraph
 
@@ -51,6 +51,24 @@ class TournamentResult:
             return ""
         return match.verdict.loser_flaw or ""
 
+    def fault_location_for(self, loser_group_id: int) -> str:
+        match = self._direct_match(loser_group_id)
+        if match is None:
+            return ""
+        return match.verdict.fault_location or ""
+
+    def fault_step_hint_for(self, loser_group_id: int) -> str:
+        match = self._direct_match(loser_group_id)
+        if match is None:
+            return ""
+        return match.verdict.fault_step_hint or ""
+
+    def crux_for(self, loser_group_id: int) -> DivergenceCrux | None:
+        match = self._direct_match(loser_group_id)
+        if match is None:
+            return None
+        return match.crux
+
 
 def _champion_directly_beat(match: MatchRecord, champion_id: int) -> bool:
     """已存对局的 U/V 朝向不一定把最终擂主放在左侧。"""
@@ -71,6 +89,8 @@ class TournamentScheduler:
         seed: int = 0,
         round_idx: int = 1,
         all_agent_ids: tuple[int, ...] = (),
+        verdict_cache: VerdictCache | None = None,
+        verify_indirect_losers: bool = False,
     ) -> None:
         self.locator = locator
         self.judge = judge
@@ -78,6 +98,8 @@ class TournamentScheduler:
         self.seed = seed
         self.round_idx = round_idx
         self.all_agent_ids = all_agent_ids
+        self.verdict_cache = verdict_cache
+        self.verify_indirect_losers = verify_indirect_losers
         if hasattr(locator, "all_agent_ids"):
             locator.all_agent_ids = all_agent_ids
         if hasattr(locator, "round_idx"):
@@ -87,7 +109,7 @@ class TournamentScheduler:
         rng = random.Random(f"{self.seed}:{self.round_idx}:{group.group_id}")
         return (-len(group.member_ids), rng.random(), group.group_id)
 
-    def _raw_steps(
+    def _judge_inputs(
         self,
         crux: DivergenceCrux,
         group_u: OpinionGroup,
@@ -96,16 +118,28 @@ class TournamentScheduler:
     ) -> tuple[str, str]:
         truncate = getattr(self.locator, "truncate_downstream", True)
         if truncate:
-            raw_u = original_diverge_step(
-                trajectories.get(group_u.representative_id),
-                crux.u_diverge_step_idx,
-                crux.step_u_crux,
-            )
-            raw_v = original_diverge_step(
-                trajectories.get(group_v.representative_id),
-                crux.v_diverge_step_idx,
-                crux.step_v_crux,
-            )
+            if crux.u_post_chain:
+                raw_u = "\n".join(
+                    f"[Diverge {index}] {step}"
+                    for index, step in enumerate(crux.u_post_chain, start=1)
+                )
+            else:
+                raw_u = original_diverge_step(
+                    trajectories.get(group_u.representative_id),
+                    crux.u_diverge_step_idx,
+                    crux.step_u_crux,
+                )
+            if crux.v_post_chain:
+                raw_v = "\n".join(
+                    f"[Diverge {index}] {step}"
+                    for index, step in enumerate(crux.v_post_chain, start=1)
+                )
+            else:
+                raw_v = original_diverge_step(
+                    trajectories.get(group_v.representative_id),
+                    crux.v_diverge_step_idx,
+                    crux.step_v_crux,
+                )
         else:
             raw_u = crux.step_u_crux
             raw_v = crux.step_v_crux
@@ -119,7 +153,23 @@ class TournamentScheduler:
         trajectories: dict[int, Trajectory],
     ) -> tuple[MatchRecord, frozenset[int]]:
         crux = await self.locator.find(question, champion, challenger, trajectories)
-        raw_u, raw_v = self._raw_steps(crux, champion, challenger, trajectories)
+        pair_key = frozenset({champion.group_id, challenger.group_id})
+        left_traj = trajectories.get(champion.representative_id)
+        right_traj = trajectories.get(challenger.representative_id)
+        hu: str | None = None
+        hv: str | None = None
+        if self.verdict_cache is not None and left_traj is not None and right_traj is not None:
+            hu = trajectory_fingerprint(left_traj)
+            hv = trajectory_fingerprint(right_traj)
+            cached_verdict = self.verdict_cache.get_by_fingerprints(
+                hu, hv, champion, challenger
+            )
+            if cached_verdict is not None:
+                return (
+                    MatchRecord(champion.group_id, challenger.group_id, cached_verdict, crux),
+                    pair_key,
+                )
+        raw_u, raw_v = self._judge_inputs(crux, champion, challenger, trajectories)
         verdict = await self.judge.evaluate(
             question,
             crux,
@@ -131,7 +181,8 @@ class TournamentScheduler:
             all_agent_ids=self.all_agent_ids,
             seed=self.seed,
         )
-        pair_key = frozenset({champion.group_id, challenger.group_id})
+        if self.verdict_cache is not None and hu is not None and hv is not None:
+            self.verdict_cache.put_by_fingerprints(hu, hv, verdict)
         return MatchRecord(champion.group_id, challenger.group_id, verdict, crux), pair_key
 
     async def run(
@@ -173,6 +224,8 @@ class TournamentScheduler:
         for loser in defeated:
             pair_key = frozenset({champion.group_id, loser.group_id})
             if pair_key not in played_pairs:
+                if not self.verify_indirect_losers:
+                    continue
                 record, _ = await self._evaluate_pair(
                     question, champion, loser, trajectories
                 )

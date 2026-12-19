@@ -131,6 +131,7 @@ class JudgeConfigModel(_Strict):
 class RolloutConfig(_Strict):
     mask_winner_suffix_and_answer: bool = True
     enable_contradiction_rollback: bool = True
+    preserve_majority_anchor: bool = True
 
 
 class GraphConfig(_Strict):
@@ -145,6 +146,15 @@ class MethodConfig(_Strict):
     rollout_temperature: float = 0.7
     locate_temperature: float = 0.0
     judge_temperature: float = 0.0
+    control_reasoning_effort: ReasoningEffort | None = "none"
+    control_max_tokens: int = 4096
+    judge_reasoning_effort: ReasoningEffort | None = "low"
+    judge_max_tokens: int = 32768
+    max_tie_challenges: int = 2
+    challenge_chain_steps: int = 5
+    verify_indirect_losers: bool = False
+    enable_final_tiebreaker: bool = True
+    challenge_max_peers: int = 2
     final_readout: Literal[
         "last_winner_else_majority",
         "verdict_then_majority",

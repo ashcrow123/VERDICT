@@ -1,13 +1,39 @@
-Continue from the verified prefix below. By default you must keep going along the verified steps already supplied.
-Only refuse if the prefix truly conflicts with the question or cannot be continued objectively—and do not output \boxed{} when refusing.
-
 Question:
 {{ question }}
+
+{% if loser_self_summary %}
+Your own previous core derivation summary:
+{{ loser_self_summary }}
+{% endif %}
+
+{% if fault_mode == "fix_downstream" %}
+Repair mode: fix_downstream.
+Preserve your own reasonable starting approach. Recheck it and recompute from immediately before the faulty step, correcting that error and every affected downstream step.
+{% if rationale %}
+Audit feedback:
+{{ rationale }}
+{% endif %}
+{% if loser_error_note %}
+Identified error in your reasoning:
+{{ loser_error_note }}
+{% endif %}
+{% if fault_step_hint %}
+The specifically identified faulty step is:
+{{ fault_step_hint }}
+{% endif %}
+Rewrite cleanly starting from [Step 1], or output only the corrected continuation starting from immediately before the faulty step of your own solution. Write one step per line, and put the final answer only inside \boxed{}.
+{% else %}
+Repair mode: replace_crux.
+First check whether your original step is actually wrong. If it is, continue from the verified consensus prefix and verified divergence step below, then re-derive the remaining reasoning.
 
 Verified prefix for attempt {{ agent_index }}:
 {{ packet_text }}
 
-Write the remaining reasoning starting with [Step {{ next_step_idx }}], one step per line, and put the final answer only inside \boxed{}.
+If you confirm that the other direction conflicts with the question, refuse and preserve your original solution. Do not change position merely because you were challenged.
+When continuing rather than rewriting from [Step 1], start with [Step {{ next_step_idx }}]. Write one step per line, and put the final answer only inside \boxed{}.
+{% endif %}
+
+Step formatting: start each step on its own line with the exact header [Step k] ([Step 1], [Step 2], ...); do not use Markdown headings (### Step k), bold headers (**Step k:**), or bracket titles ([Step k: Title]).
 
 If you must refuse (no \boxed{}), output exactly:
 [REFUSE_REASON_CODE]: <one of the codes below>

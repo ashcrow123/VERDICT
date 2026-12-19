@@ -66,6 +66,10 @@ class DivergenceCrux:
     step_v_crux: str
     divergence_category: str = ""
     locator_agent_id: int | None = None
+    u_post_chain: tuple[str, ...] = ()
+    v_post_chain: tuple[str, ...] = ()
+    u_challenge_to_v: str = ""
+    v_challenge_to_u: str = ""
 
 
 @dataclass(frozen=True)
@@ -91,6 +95,8 @@ class JudgeVerdict:
     third_party_forward_choice: str = ""
     third_party_reverse_choice: str = ""
     loser_flaw: str = ""
+    fault_location: str = "crux_step"
+    fault_step_hint: str = ""
 
 
 @dataclass(frozen=True)
@@ -105,6 +111,9 @@ class CorrectionPacket:
     rationale: str
     unmasked_winner_suffix: str = ""
     loser_error_note: str = ""
+    mode: str = "replace_crux"
+    loser_self_summary: str = ""
+    fault_step_hint: str = ""
 
     @property
     def payload_text(self) -> str:

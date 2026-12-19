@@ -10,9 +10,16 @@ from diverge_topo.domain.models import ReasoningStep, Trajectory
 from diverge_topo.tasks.answer_matcher import AnswerEquivalenceMatcher, extract_boxed
 
 _STEP_RE = re.compile(
-    r"\[Step\s*(\d+)\s*\]\s*(.*?)(?=\n?\s*\[Step\s*\d+\s*\]|\n?\s*\\boxed|\Z)",
-    flags=re.IGNORECASE | re.DOTALL,
+    r"\[Step\s*(?P<bracket_idx>\d+)"
+    r"(?:\s*(?P<bracket_sep>[:：\-–—])\s*(?P<bracket_title>[^\]]*?))?\s*\]"
+    r"|^#{1,4}\s*Step\s*(?P<markdown_idx>\d+)\b(?P<markdown_title>[^\n]*)"
+    r"|^\*{2}\s*Step\s*(?P<bold_idx>\d+)\b(?P<bold_title>[^*\n]*)"
+    r"\*{2}\s*[:：.\-]?"
+    r"|^Step\s*(?P<plain_idx>\d+)\s*[:：.\-](?P<plain_title>[^\n]*)",
+    flags=re.IGNORECASE | re.MULTILINE,
 )
+_TITLE_PREFIX_RE = re.compile(r"^[\s:：.\-–—]+")
+_BOXED_START_RE = re.compile(r"\\boxed\b")
 _ANSWER_RE = re.compile(r"(?i)(?:final\s+answer|answer)\s*(?:is|=|:)\s*(.+)")
 _CONF_RE = re.compile(
     r"(?i)confidence\s*[:=]\s*(0?\.\d+|1(?:\.0+)?|\d+(?:\.\d+)?)"
@@ -77,16 +84,87 @@ def extract_raw_answer(
     return _clean_answer_line(chosen.group(1))
 
 
+def _step_header(match: re.Match[str]) -> tuple[int, str]:
+    for kind in ("bracket", "markdown", "bold", "plain"):
+        raw_idx = match.group(f"{kind}_idx")
+        if raw_idx is None:
+            continue
+        raw_title = match.group(f"{kind}_title") or ""
+        title = _TITLE_PREFIX_RE.sub("", raw_title).strip()
+        return int(raw_idx), title
+    raise ValueError("unrecognized step header")
+
+
+def _explicit_step_contents(
+    text: str,
+    matches: list[re.Match[str]],
+) -> tuple[list[int], list[int], list[str]]:
+    raw_indices: list[int] = []
+    content_indices: list[int] = []
+    contents: list[str] = []
+    for index, match in enumerate(matches):
+        raw_idx, title = _step_header(match)
+        raw_indices.append(raw_idx)
+        body_end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        body = text[match.end() : body_end]
+        boxed = _BOXED_START_RE.search(body)
+        if boxed:
+            body = body[: boxed.start()]
+        body = body.strip()
+        content = "\n".join(part for part in (title, body) if part)
+        if content:
+            content_indices.append(raw_idx)
+            contents.append(content)
+    return raw_indices, content_indices, contents
+
+
+def _split_oversized_step(content: str, max_chars: int = 2000) -> list[str]:
+    if len(content) <= max_chars:
+        return [content]
+
+    units: list[tuple[str, str]] = []
+    for paragraph_index, paragraph in enumerate(content.split("\n\n")):
+        paragraph_separator = "\n\n" if paragraph_index else ""
+        if len(paragraph) <= max_chars:
+            if paragraph:
+                units.append((paragraph_separator, paragraph))
+            continue
+
+        for line_index, line in enumerate(paragraph.split("\n")):
+            line_separator = paragraph_separator if line_index == 0 else "\n"
+            if not line:
+                continue
+            for chunk_index in range(0, len(line), max_chars):
+                separator = line_separator if chunk_index == 0 else ""
+                units.append((separator, line[chunk_index : chunk_index + max_chars]))
+
+    chunks: list[str] = []
+    current = ""
+    for separator, unit in units:
+        candidate = f"{current}{separator}{unit}" if current else unit
+        if len(candidate) <= max_chars:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+        current = unit
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def parse_steps(text: str) -> tuple[ReasoningStep, ...]:
     matches = list(_STEP_RE.finditer(text))
     if matches:
-        steps = []
-        for match in matches:
-            content = match.group(2).strip()
-            if content:
-                steps.append(ReasoningStep(step_idx=int(match.group(1)), content=content))
-        if steps:
-            return tuple(steps)
+        _, content_indices, contents = _explicit_step_contents(text, matches)
+        split_contents = [chunk for content in contents for chunk in _split_oversized_step(content)]
+        if split_contents:
+            was_split = len(split_contents) != len(contents)
+            indices = range(1, len(split_contents) + 1) if was_split else content_indices
+            return tuple(
+                ReasoningStep(step_idx=step_idx, content=content)
+                for step_idx, content in zip(indices, split_contents, strict=True)
+            )
     paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
     kept: list[str] = []
     for paragraph in paragraphs:
@@ -99,8 +177,10 @@ def parse_steps(text: str) -> tuple[ReasoningStep, ...]:
         kept.append(paragraph)
     if not kept and text.strip():
         kept = [text.strip()]
+    split_contents = [chunk for content in kept for chunk in _split_oversized_step(content)]
     return tuple(
-        ReasoningStep(step_idx=index + 1, content=content) for index, content in enumerate(kept)
+        ReasoningStep(step_idx=index + 1, content=content)
+        for index, content in enumerate(split_contents)
     )
 
 
@@ -117,28 +197,24 @@ def _paragraph_steps(text: str) -> tuple[ReasoningStep, ...]:
         kept.append(paragraph)
     if not kept and text.strip():
         kept = [text.strip()]
+    split_contents = [chunk for content in kept for chunk in _split_oversized_step(content)]
     return tuple(
-        ReasoningStep(step_idx=index + 1, content=content) for index, content in enumerate(kept)
+        ReasoningStep(step_idx=index + 1, content=content)
+        for index, content in enumerate(split_contents)
     )
 
 
 def parse_steps_with_meta(text: str) -> tuple[tuple[ReasoningStep, ...], bool, bool]:
     matches = list(_STEP_RE.finditer(text))
     if matches:
-        raw_indices: list[int] = []
-        contents: list[str] = []
-        for match in matches:
-            content = match.group(2).strip()
-            if content:
-                raw_indices.append(int(match.group(1)))
-                contents.append(content)
-        if contents:
-            steps_contiguous = raw_indices == list(range(1, len(raw_indices) + 1))
-            steps = tuple(
-                ReasoningStep(step_idx=index + 1, content=content)
-                for index, content in enumerate(contents)
-            )
-            return steps, True, steps_contiguous
+        raw_indices, _, contents = _explicit_step_contents(text, matches)
+        steps_contiguous = raw_indices == list(range(1, len(raw_indices) + 1))
+        split_contents = [chunk for content in contents for chunk in _split_oversized_step(content)]
+        steps = tuple(
+            ReasoningStep(step_idx=index + 1, content=content)
+            for index, content in enumerate(split_contents)
+        )
+        return steps, True, steps_contiguous
     return _paragraph_steps(text), False, False
 
 

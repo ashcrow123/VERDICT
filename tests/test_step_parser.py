@@ -120,3 +120,46 @@ def test_skipped_step_numbers_are_kept_by_parse_steps_and_normalized_on_trajecto
     contiguous = parse_model_output("[Step 1] first claim here\n[Step 2] second claim\n\\boxed{9}", 0, 1, None)
     assert [step.step_idx for step in contiguous.steps] == [1, 2]
     assert contiguous.steps_contiguous is True
+
+
+def test_explicit_step_header_variants_preserve_titles():
+    cases = (
+        ("[Step 1: Analyze the constraints]\nthen algebra", "Analyze the constraints"),
+        ("### Step 1 Analyze the constraints\nthen algebra", "Analyze the constraints"),
+        ("**Step 1: Analyze the constraints**\nthen algebra", "Analyze the constraints"),
+    )
+    for text, title in cases:
+        trajectory = parse_model_output(text, 0, 1, None)
+        assert trajectory.has_explicit_steps is True
+        assert trajectory.steps[0].content.splitlines()[0] == title
+        assert "then algebra" in trajectory.steps[0].content
+
+
+def test_oversized_explicit_step_is_split_and_reindexed():
+    body = "\n\n".join("x" * 1600 for _ in range(5))
+    trajectory = parse_model_output(f"[Step 1] {body}\n\\boxed{{9}}", 0, 1, None)
+    assert len(trajectory.steps) > 1
+    assert [step.step_idx for step in trajectory.steps] == list(
+        range(1, len(trajectory.steps) + 1)
+    )
+    assert all(len(step.content) <= 2000 for step in trajectory.steps)
+    assert trajectory.has_explicit_steps is True
+    assert trajectory.steps_contiguous is True
+
+
+def test_oversized_contiguous_headers_keep_original_contiguity():
+    text = f"[Step 1] {'a' * 4500}\n[Step 2] finish\n\\boxed{{9}}"
+    trajectory = parse_model_output(text, 0, 1, None)
+    assert len(trajectory.steps) > 2
+    assert [step.step_idx for step in trajectory.steps] == list(
+        range(1, len(trajectory.steps) + 1)
+    )
+    assert trajectory.steps_contiguous is True
+
+
+def test_oversized_blank_line_fallback_is_split_without_becoming_explicit():
+    text = "\n\n".join("y" * 1600 for _ in range(5))
+    trajectory = parse_model_output(text, 0, 1, None)
+    assert len(trajectory.steps) > 1
+    assert all(len(step.content) <= 2000 for step in trajectory.steps)
+    assert trajectory.has_explicit_steps is False

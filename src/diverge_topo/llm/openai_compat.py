@@ -17,6 +17,7 @@ def chat_params(
     temperature: float,
     max_tokens: int,
     logprobs: bool,
+    reasoning_effort: str | None = None,
 ) -> dict:
     params: dict = {
         "model": endpoint.model,
@@ -24,8 +25,10 @@ def chat_params(
         "temperature": temperature,
         endpoint.completion_limit_param: max_tokens,
     }
-    if endpoint.reasoning_effort:
-        params["reasoning_effort"] = endpoint.reasoning_effort
+    if endpoint.reasoning_effort is not None:
+        params["reasoning_effort"] = (
+            reasoning_effort if reasoning_effort is not None else endpoint.reasoning_effort
+        )
     if logprobs and endpoint.supports_logprobs:
         params["logprobs"] = True
         params["top_logprobs"] = 1
@@ -58,6 +61,7 @@ class OpenAICompatClient:
         logprobs: bool,
         role: CallRole,
         agent_id: int | None = None,
+        reasoning_effort: str | None = None,
     ) -> LLMResponse:
         del role, agent_id
         params = chat_params(
@@ -66,6 +70,7 @@ class OpenAICompatClient:
             temperature=temperature,
             max_tokens=max_tokens,
             logprobs=logprobs,
+            reasoning_effort=reasoning_effort,
         )
         response = await self._client().chat.completions.create(**params)
         choice = response.choices[0]
