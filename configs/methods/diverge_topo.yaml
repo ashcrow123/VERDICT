@@ -10,9 +10,6 @@ judge_reasoning_effort: low
 judge_max_tokens: 32768
 max_tie_challenges: 2
 challenge_chain_steps: 5
-verify_indirect_losers: true
-enable_final_tiebreaker: true
-challenge_max_peers: 1
 final_readout: verdict_then_majority
 grouping:
   enabled: true
@@ -28,8 +25,6 @@ rollout:
   mask_winner_suffix_and_answer: true
   enable_contradiction_rollback: true
   preserve_majority_anchor: true
-  preserve_challenge_anchor: false
-  preserve_equal_size_anchor: false
 graph:
   type: complete
   degree: 2

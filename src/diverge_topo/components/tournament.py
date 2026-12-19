@@ -5,8 +5,8 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from diverge_topo.components.divergence import DivergenceLocator, trajectory_fingerprint
-from diverge_topo.components.judge import AnonymousStepJudge, VerdictCache, original_diverge_step
+from diverge_topo.components.divergence import DivergenceLocator
+from diverge_topo.components.judge import AnonymousStepJudge, original_diverge_step
 from diverge_topo.domain.models import DivergenceCrux, JudgeVerdict, OpinionGroup, Trajectory
 from diverge_topo.domain.topology import DirectedEdge, DirectedGraph
 
@@ -89,8 +89,6 @@ class TournamentScheduler:
         seed: int = 0,
         round_idx: int = 1,
         all_agent_ids: tuple[int, ...] = (),
-        verdict_cache: VerdictCache | None = None,
-        verify_indirect_losers: bool = True,
     ) -> None:
         self.locator = locator
         self.judge = judge
@@ -98,8 +96,6 @@ class TournamentScheduler:
         self.seed = seed
         self.round_idx = round_idx
         self.all_agent_ids = all_agent_ids
-        self.verdict_cache = verdict_cache
-        self.verify_indirect_losers = verify_indirect_losers
         if hasattr(locator, "all_agent_ids"):
             locator.all_agent_ids = all_agent_ids
         if hasattr(locator, "round_idx"):
@@ -153,22 +149,6 @@ class TournamentScheduler:
         trajectories: dict[int, Trajectory],
     ) -> tuple[MatchRecord, frozenset[int]]:
         crux = await self.locator.find(question, champion, challenger, trajectories)
-        pair_key = frozenset({champion.group_id, challenger.group_id})
-        left_traj = trajectories.get(champion.representative_id)
-        right_traj = trajectories.get(challenger.representative_id)
-        hu: str | None = None
-        hv: str | None = None
-        if self.verdict_cache is not None and left_traj is not None and right_traj is not None:
-            hu = trajectory_fingerprint(left_traj)
-            hv = trajectory_fingerprint(right_traj)
-            cached_verdict = self.verdict_cache.get_by_fingerprints(
-                hu, hv, champion, challenger
-            )
-            if cached_verdict is not None:
-                return (
-                    MatchRecord(champion.group_id, challenger.group_id, cached_verdict, crux),
-                    pair_key,
-                )
         raw_u, raw_v = self._judge_inputs(crux, champion, challenger, trajectories)
         verdict = await self.judge.evaluate(
             question,
@@ -181,8 +161,7 @@ class TournamentScheduler:
             all_agent_ids=self.all_agent_ids,
             seed=self.seed,
         )
-        if self.verdict_cache is not None and hu is not None and hv is not None:
-            self.verdict_cache.put_by_fingerprints(hu, hv, verdict)
+        pair_key = frozenset({champion.group_id, challenger.group_id})
         return MatchRecord(champion.group_id, challenger.group_id, verdict, crux), pair_key
 
     async def run(
@@ -224,8 +203,6 @@ class TournamentScheduler:
         for loser in defeated:
             pair_key = frozenset({champion.group_id, loser.group_id})
             if pair_key not in played_pairs:
-                if not self.verify_indirect_losers:
-                    continue
                 record, _ = await self._evaluate_pair(
                     question, champion, loser, trajectories
                 )

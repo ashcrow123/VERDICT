@@ -15,7 +15,6 @@ from tests.helpers import judge_json, locate_json, make_protocol, method, proble
 from diverge_topo.components.judge import (
     AnonymousStepJudge,
     BlindContextError,
-    VerdictCache,
     assert_rendered_blind,
     combine_choices,
     original_diverge_step,
@@ -1132,12 +1131,7 @@ async def test_champion_change_replays_unplayed_losers_and_keeps_direct_reasons(
             (3, 1): _scripted_verdict("U_WINS", 3, "from-rematch", "flaw-rematch"),
         }
     )
-    assert TournamentScheduler(
-        _QuietLocator(), judge, seed=0, round_idx=1
-    ).verify_indirect_losers is True
-    result = await TournamentScheduler(
-        _QuietLocator(), judge, seed=0, round_idx=1, verify_indirect_losers=True
-    ).run(
+    result = await TournamentScheduler(_QuietLocator(), judge, seed=0, round_idx=1).run(
         "q",
         [big, mid, small],
         {},
@@ -1160,9 +1154,7 @@ async def test_champion_change_replays_unplayed_losers_and_keeps_direct_reasons(
             (3, 1): _scripted_verdict("TIE", None, "rematch-tie", "tie-flaw"),
         }
     )
-    tied_result = await TournamentScheduler(
-        _QuietLocator(), tied, seed=0, round_idx=1, verify_indirect_losers=True
-    ).run(
+    tied_result = await TournamentScheduler(_QuietLocator(), tied, seed=0, round_idx=1).run(
         "q",
         [big, mid, small],
         {},
@@ -1172,171 +1164,6 @@ async def test_champion_change_replays_unplayed_losers_and_keeps_direct_reasons(
     assert {edge.group_target for edge in tied_result.edges} == {2}
     assert tied_result.rationale_for(2) == "from-mid-small"
     assert tied_result.loser_flaw_for(2) == "flaw-mid-small"
-
-
-@pytest.mark.asyncio
-async def test_tournament_caps_matches_at_k_minus_one_when_indirect_disabled():
-    big = _sized(1, (0, 1, 2, 3), 0.1)
-    mid = _sized(2, (4, 5, 6), 0.2)
-    small = _sized(3, (7, 8), 0.3)
-    tiny = _sized(4, (9,), 0.4)
-
-    chain_judge = _TableJudge(
-        {
-            (1, 2): _scripted_verdict("V_WINS", 2, "mid-beats-big", "big-flaw"),
-            (2, 3): _scripted_verdict("V_WINS", 3, "small-beats-mid", "mid-flaw"),
-            (3, 4): _scripted_verdict("V_WINS", 4, "tiny-beats-small", "small-flaw"),
-        }
-    )
-    result = await TournamentScheduler(
-        _QuietLocator(), chain_judge, seed=0, round_idx=1, verify_indirect_losers=False
-    ).run(
-        "q",
-        [tiny, small, mid, big],
-        {},
-    )
-    assert len(result.matches) <= 3
-    assert len(chain_judge.calls) == 3
-    assert result.winner_group is not None
-    assert result.winner_group.group_id == 4
-    assert {g.group_id for g in result.defeated_groups} == {3}
-    assert {edge.group_target for edge in result.edges} == {3}
-
-    mixed_judge = _TableJudge(
-        {
-            (1, 2): _scripted_verdict("U_WINS", 1, "big-beats-mid", "mid-flaw"),
-            (1, 3): _scripted_verdict("V_WINS", 3, "small-beats-big", "big-flaw"),
-            (3, 4): _scripted_verdict("U_WINS", 3, "small-beats-tiny", "tiny-flaw"),
-        }
-    )
-    mixed = await TournamentScheduler(
-        _QuietLocator(), mixed_judge, seed=0, round_idx=1, verify_indirect_losers=False
-    ).run(
-        "q",
-        [tiny, small, mid, big],
-        {},
-    )
-    assert len(mixed.matches) <= 3
-    assert mixed.winner_group is not None
-    assert mixed.winner_group.group_id == 3
-    assert {g.group_id for g in mixed.defeated_groups} == {1, 4}
-    assert {edge.group_target for edge in mixed.edges} == {1, 4}
-
-
-def test_verdict_cache_forward_and_reverse_flip():
-    backing: dict[str, dict] = {}
-    writer = VerdictCache(backing=backing)
-    group_u = _group(10, 0, "u")
-    group_v = _group(20, 1, "v")
-
-    decisive = JudgeVerdict(
-        outcome="U_WINS",
-        winner_group=10,
-        rationale="u is sound",
-        forward_choice="A",
-        reverse_choice="B",
-        u_forward_choice="A",
-        u_reverse_choice="B",
-        v_forward_choice="B",
-        v_reverse_choice="A",
-        score_u=3,
-        score_v=0,
-        third_party_agent_id=2,
-        third_party_forward_choice="A",
-        third_party_reverse_choice="B",
-        loser_flaw="sign error in v",
-        fault_location="downstream",
-        fault_step_hint="[Diverge 2]",
-    )
-    tie_verdict = JudgeVerdict(
-        outcome="TIE",
-        winner_group=None,
-        rationale="both valid",
-        forward_choice="A",
-        reverse_choice="A",
-        u_forward_choice="A",
-        u_reverse_choice="B",
-        v_forward_choice="A",
-        v_reverse_choice="B",
-        score_u=1,
-        score_v=1,
-        third_party_agent_id=3,
-        third_party_forward_choice="TIE",
-        third_party_reverse_choice="A",
-        loser_flaw="",
-        fault_location="none",
-        fault_step_hint="",
-    )
-    writer.put_by_fingerprints("hu", "hv", decisive)
-    writer.put_by_fingerprints("ht1", "ht2", tie_verdict)
-
-    reloaded = VerdictCache(backing=json.loads(json.dumps(backing)))
-    direct = reloaded.get_by_fingerprints("hu", "hv", _group(100, 0, "a"), _group(200, 1, "b"))
-    assert direct is not None
-    assert direct.outcome == "U_WINS"
-    assert direct.winner_group == 100
-    assert direct.forward_choice == "A"
-    assert direct.reverse_choice == "B"
-    assert direct.u_forward_choice == "A"
-    assert direct.u_reverse_choice == "B"
-    assert direct.v_forward_choice == "B"
-    assert direct.v_reverse_choice == "A"
-    assert direct.score_u == 3
-    assert direct.score_v == 0
-    assert direct.third_party_agent_id == 2
-    assert direct.third_party_forward_choice == "A"
-    assert direct.third_party_reverse_choice == "B"
-    assert direct.rationale == "u is sound"
-    assert direct.loser_flaw == "sign error in v"
-    assert direct.fault_location == "downstream"
-    assert direct.fault_step_hint == "[Diverge 2]"
-
-    flipped = reloaded.get_by_fingerprints("hv", "hu", _group(300, 1, "b"), _group(400, 0, "a"))
-    assert flipped is not None
-    assert flipped.outcome == "V_WINS"
-    assert flipped.winner_group == 400
-    assert flipped.forward_choice == "B"
-    assert flipped.reverse_choice == "A"
-    assert flipped.u_forward_choice == "B"
-    assert flipped.u_reverse_choice == "A"
-    assert flipped.v_forward_choice == "A"
-    assert flipped.v_reverse_choice == "B"
-    assert flipped.score_u == 0
-    assert flipped.score_v == 3
-    assert flipped.third_party_agent_id == 2
-    assert flipped.third_party_forward_choice == "B"
-    assert flipped.third_party_reverse_choice == "A"
-    assert flipped.rationale == "u is sound"
-    assert flipped.loser_flaw == "sign error in v"
-    assert flipped.fault_location == "downstream"
-    assert flipped.fault_step_hint == "[Diverge 2]"
-
-    flipped_v = JudgeVerdict(
-        outcome="V_WINS",
-        winner_group=20,
-        rationale="v wins",
-        forward_choice="B",
-        reverse_choice="A",
-    )
-    reloaded.put_by_fingerprints("hx", "hy", flipped_v)
-    back_to_u = reloaded.get_by_fingerprints("hy", "hx", group_v, group_u)
-    assert back_to_u is not None
-    assert back_to_u.outcome == "U_WINS"
-    assert back_to_u.winner_group == group_v.group_id
-
-    flipped_tie = reloaded.get_by_fingerprints("ht2", "ht1", group_v, group_u)
-    assert flipped_tie is not None
-    assert flipped_tie.outcome == "TIE"
-    assert flipped_tie.winner_group is None
-    assert flipped_tie.third_party_forward_choice == "A"
-    assert flipped_tie.third_party_reverse_choice == "TIE"
-    assert flipped_tie.rationale == "both valid"
-    assert flipped_tie.third_party_agent_id == 3
-    assert flipped_tie.loser_flaw == ""
-    assert flipped_tie.fault_location == "none"
-    assert flipped_tie.fault_step_hint == ""
-
-    assert reloaded.get_by_fingerprints("unknown", "hu", group_u, group_v) is None
 
 
 @pytest.mark.asyncio

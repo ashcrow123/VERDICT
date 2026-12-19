@@ -109,55 +109,6 @@ def test_scratch_roundtrip_keeps_v2_tie_state_and_old_data_defaults():
     assert restored_old.stagnant_correction_pairs == {}
 
 
-def test_scratch_roundtrip_keeps_v4_caches_and_dedup_pairs():
-    crux_entry = {
-        "consensus_prefix": ["shared step"],
-        "u_diverge_step_idx": 2,
-        "v_diverge_step_idx": 3,
-        "step_u_crux": "u step",
-        "step_v_crux": "v step",
-        "divergence_category": "calculation_error",
-        "locator_agent_id": 2,
-        "u_post_chain": ["u1", "u2"],
-        "v_post_chain": ["v1"],
-        "u_challenge_to_v": "why?",
-        "v_challenge_to_u": "check sign",
-    }
-    verdict_entry = {
-        "outcome": "U_WINS",
-        "rationale": "valid algebra",
-        "forward_choice": "A",
-        "reverse_choice": "B",
-        "u_forward_choice": "A",
-        "u_reverse_choice": "B",
-        "v_forward_choice": "B",
-        "v_reverse_choice": "A",
-        "score_u": 3,
-        "score_v": 0,
-        "third_party_agent_id": None,
-        "third_party_forward_choice": "",
-        "third_party_reverse_choice": "",
-        "loser_flaw": "bad sign",
-        "fault_location": "crux_step",
-        "fault_step_hint": "[Diverge 1]",
-    }
-    scratch = EpisodeScratch(
-        crux_cache={"aaaa|||bbbb": crux_entry},
-        verdict_cache={"aaaa|||bbbb": verdict_entry},
-        scored_verdict_pairs={"aaaa|||bbbb", "cccc|||dddd"},
-    )
-    raw = json.loads(json.dumps(scratch_to_dict(scratch)))
-    restored = scratch_from_dict(raw)
-    assert restored.crux_cache == {"aaaa|||bbbb": crux_entry}
-    assert restored.verdict_cache == {"aaaa|||bbbb": verdict_entry}
-    assert restored.scored_verdict_pairs == {"aaaa|||bbbb", "cccc|||dddd"}
-
-    bare = scratch_from_dict({})
-    assert bare.crux_cache == {}
-    assert bare.verdict_cache == {}
-    assert bare.scored_verdict_pairs == set()
-
-
 def test_v2_model_defaults_and_optional_post_groups_snapshot():
     crux = DivergenceCrux(1, 2, ("shared",), 2, 2, "left", "right")
     assert crux.u_post_chain == ()

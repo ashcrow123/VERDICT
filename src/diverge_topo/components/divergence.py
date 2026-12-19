@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 
 from diverge_topo.domain.models import CallRole, DivergenceCrux, OpinionGroup, Trajectory
@@ -129,17 +128,11 @@ def _endpoint_count(llm) -> int:
     return size if size >= 2 else 1
 
 
-def trajectory_fingerprint(trajectory: Trajectory) -> str:
-    raw = trajectory.raw_response or trajectory.reasoning_text
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-
-
 class CruxCache:
     """同一轮淘汰赛内的配对缓存。查询反向键时交换分叉步。"""
 
-    def __init__(self, backing: dict[str, dict] | None = None) -> None:
+    def __init__(self) -> None:
         self._items: dict[tuple[int, int], DivergenceCrux] = {}
-        self._backing: dict[str, dict] = {} if backing is None else backing
 
     def get(self, group_u: int, group_v: int) -> DivergenceCrux | None:
         direct = self._items.get((group_u, group_v))
@@ -166,60 +159,6 @@ class CruxCache:
 
     def put(self, crux: DivergenceCrux) -> None:
         self._items[(crux.group_u, crux.group_v)] = crux
-
-    def get_by_fingerprints(
-        self, hu: str, hv: str, group_u: int, group_v: int
-    ) -> DivergenceCrux | None:
-        direct = self._backing.get(f"{hu}|||{hv}")
-        if direct is not None:
-            return DivergenceCrux(
-                group_u=group_u,
-                group_v=group_v,
-                consensus_prefix=tuple(direct["consensus_prefix"]),
-                u_diverge_step_idx=direct["u_diverge_step_idx"],
-                v_diverge_step_idx=direct["v_diverge_step_idx"],
-                step_u_crux=direct["step_u_crux"],
-                step_v_crux=direct["step_v_crux"],
-                divergence_category=direct["divergence_category"],
-                locator_agent_id=direct["locator_agent_id"],
-                u_post_chain=tuple(direct["u_post_chain"]),
-                v_post_chain=tuple(direct["v_post_chain"]),
-                u_challenge_to_v=direct["u_challenge_to_v"],
-                v_challenge_to_u=direct["v_challenge_to_u"],
-            )
-        reverse = self._backing.get(f"{hv}|||{hu}")
-        if reverse is None:
-            return None
-        return DivergenceCrux(
-            group_u=group_u,
-            group_v=group_v,
-            consensus_prefix=tuple(reverse["consensus_prefix"]),
-            u_diverge_step_idx=reverse["v_diverge_step_idx"],
-            v_diverge_step_idx=reverse["u_diverge_step_idx"],
-            step_u_crux=reverse["step_v_crux"],
-            step_v_crux=reverse["step_u_crux"],
-            divergence_category=reverse["divergence_category"],
-            locator_agent_id=reverse["locator_agent_id"],
-            u_post_chain=tuple(reverse["v_post_chain"]),
-            v_post_chain=tuple(reverse["u_post_chain"]),
-            u_challenge_to_v=reverse["v_challenge_to_u"],
-            v_challenge_to_u=reverse["u_challenge_to_v"],
-        )
-
-    def put_by_fingerprints(self, hu: str, hv: str, crux: DivergenceCrux) -> None:
-        self._backing[f"{hu}|||{hv}"] = {
-            "consensus_prefix": list(crux.consensus_prefix),
-            "u_diverge_step_idx": int(crux.u_diverge_step_idx),
-            "v_diverge_step_idx": int(crux.v_diverge_step_idx),
-            "step_u_crux": str(crux.step_u_crux),
-            "step_v_crux": str(crux.step_v_crux),
-            "divergence_category": str(crux.divergence_category),
-            "locator_agent_id": crux.locator_agent_id,
-            "u_post_chain": list(crux.u_post_chain),
-            "v_post_chain": list(crux.v_post_chain),
-            "u_challenge_to_v": str(crux.u_challenge_to_v),
-            "v_challenge_to_u": str(crux.v_challenge_to_u),
-        }
 
     def __len__(self) -> int:
         return len(self._items)
@@ -281,7 +220,7 @@ class DivergenceLocator:
         self.truncate_downstream = truncate_downstream
         self.temperature = temperature
         self.max_tokens = max_tokens
-        self.cache = cache if cache is not None else CruxCache()
+        self.cache = cache or CruxCache()
         self.all_agent_ids = all_agent_ids
         self.round_idx = round_idx
         self.reasoning_effort = reasoning_effort
@@ -315,17 +254,6 @@ class DivergenceLocator:
         group_v: OpinionGroup,
         trajectories: dict[int, Trajectory],
     ) -> DivergenceCrux:
-        left = trajectories.get(group_u.representative_id)
-        right = trajectories.get(group_v.representative_id)
-        if left is not None and right is not None:
-            hu = trajectory_fingerprint(left)
-            hv = trajectory_fingerprint(right)
-            cached = self.cache.get_by_fingerprints(
-                hu, hv, group_u.group_id, group_v.group_id
-            )
-            if cached is not None:
-                self.cache.put(cached)
-                return cached
         cached = self.cache.get(group_u.group_id, group_v.group_id)
         if cached is not None:
             return cached
@@ -333,9 +261,6 @@ class DivergenceLocator:
         right = trajectories[group_v.representative_id]
         crux = await self._locate(question, group_u, group_v, left, right)
         self.cache.put(crux)
-        self.cache.put_by_fingerprints(
-            trajectory_fingerprint(left), trajectory_fingerprint(right), crux
-        )
         return crux
 
     async def _locate(

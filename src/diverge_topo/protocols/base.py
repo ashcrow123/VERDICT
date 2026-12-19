@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
 import json
 import math
@@ -58,9 +57,6 @@ class EpisodeScratch:
     tie_challenge_rounds: int = 0
     last_tie_signature: str = ""
     stagnant_correction_pairs: dict[str, int] = field(default_factory=dict)
-    crux_cache: dict[str, dict] = field(default_factory=dict)
-    verdict_cache: dict[str, dict] = field(default_factory=dict)
-    scored_verdict_pairs: set[str] = field(default_factory=set)
 
 
 def scratch_to_dict(scratch: EpisodeScratch) -> dict:
@@ -91,9 +87,6 @@ def scratch_to_dict(scratch: EpisodeScratch) -> dict:
             str(key): int(value)
             for key, value in scratch.stagnant_correction_pairs.items()
         },
-        "crux_cache": {str(k): copy.deepcopy(v) for k, v in scratch.crux_cache.items()},
-        "verdict_cache": {str(k): copy.deepcopy(v) for k, v in scratch.verdict_cache.items()},
-        "scored_verdict_pairs": sorted(str(k) for k in scratch.scored_verdict_pairs),
     }
 
 
@@ -132,17 +125,6 @@ def scratch_from_dict(data: dict | None) -> EpisodeScratch:
             str(key): int(value)
             for key, value in (raw.get("stagnant_correction_pairs") or {}).items()
         },
-        crux_cache={
-            str(k): copy.deepcopy(v)
-            for k, v in (raw.get("crux_cache") or {}).items()
-            if isinstance(v, dict)
-        },
-        verdict_cache={
-            str(k): copy.deepcopy(v)
-            for k, v in (raw.get("verdict_cache") or {}).items()
-            if isinstance(v, dict)
-        },
-        scored_verdict_pairs={str(k) for k in (raw.get("scored_verdict_pairs") or [])},
     )
 
 
@@ -504,15 +486,6 @@ class CollaborationProtocol(ABC):
             return ReadoutDecision(majority)
         return ReadoutDecision(winner_answer or majority)
 
-    async def readout_async(
-        self,
-        problem: ProblemSample,
-        trajectories: list[Trajectory],
-        winner_answer: str | None,
-        stop_reason: str,
-    ) -> ReadoutDecision:
-        return self.readout(trajectories, winner_answer, stop_reason, problem.id)
-
     def _readout_by_logprob_group(
         self,
         voting: list[Trajectory],
@@ -566,14 +539,15 @@ class CollaborationProtocol(ABC):
             chosen = contenders[0]
         return pack("logprob_group", tied, chosen)
 
-    def _build_verdict_readout_rows(
+    def _readout_by_verdict_then_majority(
         self,
+        voting: list[Trajectory],
         groups: list[OpinionGroup],
-        scratch: EpisodeScratch,
-    ) -> tuple[list[dict], dict[int, float], dict[int, int]]:
+        problem_id: str,
+    ) -> ReadoutDecision:
+        scratch = current_scratch()
+        by_id = {item.agent_id: item for item in voting}
         logged: list[dict] = []
-        net_by_group: dict[int, float] = {}
-        veto_by_group: dict[int, int] = {}
         for group in groups:
             canonical = group.canonical_answer or ""
             score_key = resolve_equiv_key(scratch.verdict_net_scores, canonical, self.matcher)
@@ -590,157 +564,107 @@ class CollaborationProtocol(ABC):
                     "hard_veto_count": veto_count,
                 }
             )
-            net_by_group[group.group_id] = raw_net
-            veto_by_group[group.group_id] = veto_count
-        return logged, net_by_group, veto_by_group
 
-    def _pack_verdict_readout(
-        self,
-        by_id: dict[int, Trajectory],
-        logged: list[dict],
-        mode: str,
-        tied: bool,
-        chosen: OpinionGroup | None,
-        *,
-        tiebreaker_ran: bool = False,
-        tiebreaker_outcome: str = "",
-        tiebreaker_pair: list[int] | None = None,
-    ) -> ReadoutDecision:
-        representative_id = None if chosen is None else chosen.representative_id
-        steps = _step_dicts(by_id.get(representative_id) if representative_id is not None else None)
-        readout: dict[str, object] = {
-            "mode": mode,
-            "tied": tied,
-            "chosen_group_id": None if chosen is None else chosen.group_id,
-            "representative_id": representative_id,
-            "groups": logged,
-            "tiebreaker_ran": tiebreaker_ran,
-            "tiebreaker_outcome": tiebreaker_outcome,
-        }
-        if tiebreaker_pair is not None:
-            readout["tiebreaker_pair"] = list(tiebreaker_pair)
-        return ReadoutDecision(
-            answer=None if chosen is None else (chosen.canonical_answer or None),
-            representative_id=representative_id,
-            steps=steps,
-            readout=readout,
-        )
+        def pack(mode: str, tied: bool, chosen: OpinionGroup | None) -> ReadoutDecision:
+            representative_id = None if chosen is None else chosen.representative_id
+            steps = _step_dicts(by_id.get(representative_id) if representative_id is not None else None)
+            return ReadoutDecision(
+                answer=None if chosen is None else (chosen.canonical_answer or None),
+                representative_id=representative_id,
+                steps=steps,
+                readout={
+                    "mode": mode,
+                    "tied": tied,
+                    "chosen_group_id": None if chosen is None else chosen.group_id,
+                    "representative_id": representative_id,
+                    "groups": logged,
+                },
+            )
 
-    def _filter_veto_candidates(
-        self,
-        groups: list[OpinionGroup],
-        veto_by_group: dict[int, int],
-    ) -> list[OpinionGroup]:
         if not groups:
-            return []
-        unvetoed = [group for group in groups if veto_by_group[group.group_id] == 0]
-        if unvetoed:
-            return unvetoed
-        minimum_vetoes = min(veto_by_group[group.group_id] for group in groups)
-        return [group for group in groups if veto_by_group[group.group_id] == minimum_vetoes]
+            return pack("verdict_then_majority", False, None)
 
-    def _strict_majority_candidate(
-        self,
-        groups: list[OpinionGroup],
-        candidates: list[OpinionGroup],
-    ) -> OpinionGroup | None:
+        veto_by_group = {
+            group.group_id: logged[index]["hard_veto_count"]
+            for index, group in enumerate(groups)
+        }
+        unvetoed = [
+            group for group in groups if veto_by_group[group.group_id] == 0
+        ]
+        if unvetoed:
+            candidates = unvetoed
+        else:
+            minimum_vetoes = min(veto_by_group.values())
+            candidates = [
+                group
+                for group in groups
+                if veto_by_group[group.group_id] == minimum_vetoes
+            ]
+
         total_votes = sum(len(group.member_ids) for group in groups)
         majority = [
-            group for group in candidates if len(group.member_ids) > total_votes / 2
+            group
+            for group in candidates
+            if len(group.member_ids) > total_votes / 2
         ]
         if len(majority) == 1:
-            return majority[0]
-        return None
+            return pack("evolved_majority", False, majority[0])
 
-    def _select_top_two_candidates(
-        self,
-        candidates: list[OpinionGroup],
-        voting: list[Trajectory],
-        by_id: dict[int, Trajectory],
-        net_by_group: dict[int, float],
-    ) -> tuple[OpinionGroup, OpinionGroup]:
-        if len(candidates) < 2:
-            raise ValueError("_select_top_two_candidates requires at least 2 candidates")
-        median_len = (
-            float(statistics.median(len(item.reasoning_text) for item in voting))
-            if voting
-            else 0.0
-        )
+        answer_keys = {
+            answer: 0.0
+            for pair_key in scratch.direct_match_net
+            for answer in pair_key.split("|||")
+            if answer
+        }
 
-        def struct_key(group: OpinionGroup) -> tuple[int, int, int, float, int]:
-            traj = by_id.get(group.representative_id) if group.representative_id is not None else None
-            if traj is None:
-                return (2, 2, 2, float("inf"), group.group_id)
-            return _structure_median_key(traj, median_len)
+        def direct_key(group: OpinionGroup) -> str:
+            canonical = group.canonical_answer or ""
+            return resolve_equiv_key(
+                answer_keys,
+                canonical,
+                self.matcher,
+            ) or canonical
 
-        c1 = min(
-            candidates,
-            key=lambda g: (-len(g.member_ids), -net_by_group[g.group_id], struct_key(g), g.group_id),
-        )
-        others = [g for g in candidates if g.group_id != c1.group_id]
-        c2 = min(
-            others,
-            key=lambda g: (-net_by_group[g.group_id], -len(g.member_ids), struct_key(g), g.group_id),
-        )
-        return (c1, c2)
+        direct_scores: dict[int, float] = {}
+        has_direct_record = False
+        for group in candidates:
+            group_key = direct_key(group)
+            score = 0.0
+            for other in candidates:
+                if other is group:
+                    continue
+                other_key = direct_key(other)
+                value = float(
+                    scratch.direct_match_net.get(
+                        f"{group_key}|||{other_key}",
+                        0.0,
+                    )
+                )
+                score += value
+                has_direct_record = has_direct_record or value != 0.0
+            direct_scores[group.group_id] = score
+        if has_direct_record:
+            best_direct = max(direct_scores.values())
+            direct_contenders = [
+                group
+                for group in candidates
+                if _weights_tied(
+                    direct_scores[group.group_id],
+                    best_direct,
+                )
+            ]
+            if len(direct_contenders) == 1:
+                return pack(
+                    "direct_verdict_ledger",
+                    False,
+                    direct_contenders[0],
+                )
 
-    def _dominant_pair_winner(
-        self,
-        c1: OpinionGroup,
-        c2: OpinionGroup,
-        net_by_group: dict[int, float],
-    ) -> OpinionGroup | None:
-        for a, b in ((c1, c2), (c2, c1)):
-            if (
-                net_by_group[a.group_id] - net_by_group[b.group_id] >= 2.0 - 1e-9
-                and len(a.member_ids) >= len(b.member_ids)
-            ):
-                return a
-        return None
-
-    def _verdict_readout_fallback(
-        self,
-        voting: list[Trajectory],
-        candidates: list[OpinionGroup],
-        by_id: dict[int, Trajectory],
-        logged: list[dict],
-        net_by_group: dict[int, float],
-        problem_id: str,
-        *,
-        tiebreaker_ran: bool = False,
-        tiebreaker_outcome: str = "",
-        tiebreaker_pair: list[int] | None = None,
-    ) -> ReadoutDecision:
         layer_mode = "majority_fallback"
-        best_net = max(net_by_group[g.group_id] for g in candidates)
-        net_contenders = [
-            g for g in candidates if _weights_tied(net_by_group[g.group_id], best_net)
-        ]
-        if len(net_contenders) == 1:
-            return self._pack_verdict_readout(
-                by_id,
-                logged,
-                layer_mode,
-                False,
-                net_contenders[0],
-                tiebreaker_ran=tiebreaker_ran,
-                tiebreaker_outcome=tiebreaker_outcome,
-                tiebreaker_pair=tiebreaker_pair,
-            )
-
-        best_size = max(len(g.member_ids) for g in net_contenders)
-        size_contenders = [g for g in net_contenders if len(g.member_ids) == best_size]
+        best_size = max(len(g.member_ids) for g in candidates)
+        size_contenders = [g for g in candidates if len(g.member_ids) == best_size]
         if len(size_contenders) == 1:
-            return self._pack_verdict_readout(
-                by_id,
-                logged,
-                layer_mode,
-                False,
-                size_contenders[0],
-                tiebreaker_ran=tiebreaker_ran,
-                tiebreaker_outcome=tiebreaker_outcome,
-                tiebreaker_pair=tiebreaker_pair,
-            )
+            return pack(layer_mode, False, size_contenders[0])
 
         rep_pairs: list[tuple[OpinionGroup, Trajectory]] = []
         for group in size_contenders:
@@ -754,16 +678,7 @@ class CollaborationProtocol(ABC):
         if not rep_pairs:
             sorted_groups = sorted(size_contenders, key=lambda g: g.group_id)
             chosen = random.Random(f"{self.seed}:{problem_id}").choice(sorted_groups)
-            return self._pack_verdict_readout(
-                by_id,
-                logged,
-                layer_mode,
-                True,
-                chosen,
-                tiebreaker_ran=tiebreaker_ran,
-                tiebreaker_outcome=tiebreaker_outcome,
-                tiebreaker_pair=tiebreaker_pair,
-            )
+            return pack(layer_mode, True, chosen)
 
         rep_trajs = [traj for _, traj in rep_pairs]
         median_len = float(
@@ -778,59 +693,11 @@ class CollaborationProtocol(ABC):
             if _structure_median_key(traj, median_len)[:-1] == best_rank
         ]
         if len(structure_winners) == 1:
-            return self._pack_verdict_readout(
-                by_id,
-                logged,
-                layer_mode,
-                False,
-                structure_winners[0],
-                tiebreaker_ran=tiebreaker_ran,
-                tiebreaker_outcome=tiebreaker_outcome,
-                tiebreaker_pair=tiebreaker_pair,
-            )
+            return pack(layer_mode, False, structure_winners[0])
 
         sorted_contenders = sorted(structure_winners, key=lambda g: g.group_id)
         chosen = random.Random(f"{self.seed}:{problem_id}").choice(sorted_contenders)
-        return self._pack_verdict_readout(
-            by_id,
-            logged,
-            layer_mode,
-            True,
-            chosen,
-            tiebreaker_ran=tiebreaker_ran,
-            tiebreaker_outcome=tiebreaker_outcome,
-            tiebreaker_pair=tiebreaker_pair,
-        )
-
-    def _readout_by_verdict_then_majority(
-        self,
-        voting: list[Trajectory],
-        groups: list[OpinionGroup],
-        problem_id: str,
-    ) -> ReadoutDecision:
-        scratch = current_scratch()
-        by_id = {item.agent_id: item for item in voting}
-        logged, net_by_group, veto_by_group = self._build_verdict_readout_rows(groups, scratch)
-
-        if not groups:
-            return self._pack_verdict_readout(by_id, logged, "verdict_then_majority", False, None)
-
-        candidates = self._filter_veto_candidates(groups, veto_by_group)
-        majority = self._strict_majority_candidate(groups, candidates)
-        if majority is not None:
-            return self._pack_verdict_readout(by_id, logged, "evolved_majority", False, majority)
-
-        if len(candidates) >= 2:
-            c1, c2 = self._select_top_two_candidates(candidates, voting, by_id, net_by_group)
-            dominant = self._dominant_pair_winner(c1, c2, net_by_group)
-            if dominant is not None:
-                return self._pack_verdict_readout(
-                    by_id, logged, "dedup_verdict_dominant", False, dominant
-                )
-
-        return self._verdict_readout_fallback(
-            voting, candidates, by_id, logged, net_by_group, problem_id
-        )
+        return pack(layer_mode, True, chosen)
 
     def _note_transition(self, previous: Trajectory, updated: Trajectory) -> None:
         del previous, updated
@@ -1024,7 +891,7 @@ class CollaborationProtocol(ABC):
                     )
                     if early_stop:
                         break
-            decision = await self.readout_async(problem, trajectories, winner, stop_reason)
+            decision = self.readout(trajectories, winner, stop_reason, problem.id)
             final_answer = decision.answer
             gold_canonical = self.matcher.canonicalize(problem.gold_answer)
             if not final_answer:

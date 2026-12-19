@@ -6,13 +6,7 @@ import pytest
 from diverge_topo.config import load_experiment
 from diverge_topo.domain.metrics_schema import TokenLedger
 from diverge_topo.domain.models import CallRole, OpinionGroup, ReasoningStep, Trajectory
-from diverge_topo.protocols.base import (
-    EpisodeScratch,
-    _SCRATCH,
-    current_scratch,
-    is_pair_vetoed,
-    resolve_equiv_key,
-)
+from diverge_topo.protocols.base import EpisodeScratch, _SCRATCH, is_pair_vetoed, resolve_equiv_key
 from diverge_topo.tasks.math_rule import MathRuleMatcher
 from diverge_topo.llm.base import LLMResponse
 from diverge_topo.llm.mock import MockLLMClient
@@ -303,7 +297,7 @@ async def test_three_group_tournament_fills_the_missing_pair(prompts):
         DivergeTopoProtocol,
         client,
         prompts,
-        method(num_agents=3, verify_indirect_losers=True),
+        method(num_agents=3),
     )
     episode = await protocol.run(problem("10"))
     assert roles(client).count(CallRole.DIVERGENCE_LOCATE) == 3
@@ -862,15 +856,6 @@ def test_step_generating_prompts_enforce_strict_headers_and_granularity(prompts)
         in challenge_rendered
     )
 
-    locator_rendered = prompts.render(
-        "divergence_locator.j2",
-        question="q",
-        trajectory_u="u",
-        trajectory_v="v",
-    )
-    assert "{{" not in locator_rendered and "{%" not in locator_rendered
-    assert "Preserve concrete constructions" not in locator_rendered
-
     for name in ("breakpoint_continue.j2", "pencil_continue.j2"):
         fix_rendered = prompts.render(
             name,
@@ -993,11 +978,10 @@ async def test_stagnant_correction_escalates_to_bidirectional_challenge_then_sto
     wrong_group = next(
         group for group in episode.rounds[0]["groups"] if group["canonical_answer"] == "7"
     )
-    wrong_rep = wrong_group["representative_id"]
     r1_edges = episode.rounds[0]["edges"]
     assert len(r1_edges) == 2
     assert {edge["kind"] for edge in r1_edges} == {"correction"}
-    assert wrong_rep not in {edge["target"] for edge in r1_edges}
+    assert wrong_group["representative_id"] not in {edge["target"] for edge in r1_edges}
 
     r2_edges = episode.rounds[1]["edges"]
     assert {edge["kind"] for edge in r2_edges} == {"challenge"}
@@ -1077,9 +1061,8 @@ async def test_stagnant_correction_skips_without_anchor_when_challenge_quota_exh
     answers = {
         0: ("CORRECT_STEP", "42"),
         1: ("CORRECT_STEP", "42"),
-        2: ("CORRECT_STEP", "42"),
+        2: ("WRONG_STEP", "7"),
         3: ("WRONG_STEP", "7"),
-        4: ("WRONG_STEP", "7"),
     }
 
     def handler(messages, role, agent_id):
@@ -1102,7 +1085,7 @@ async def test_stagnant_correction_skips_without_anchor_when_challenge_quota_exh
         client,
         prompts,
         method(
-            num_agents=5,
+            num_agents=4,
             max_rounds=4,
             max_tie_challenges=0,
             rollout={"preserve_majority_anchor": True},
@@ -1113,7 +1096,7 @@ async def test_stagnant_correction_skips_without_anchor_when_challenge_quota_exh
     assert episode.num_rounds == 2
     r1_edges = episode.rounds[0]["edges"]
     assert {edge["kind"] for edge in r1_edges} == {"correction"}
-    assert {edge["target"] for edge in r1_edges} == {3, 4}
+    assert {edge["target"] for edge in r1_edges} == {2, 3}
     assert episode.rounds[1]["edges"] == []
     assert roles(client).count(CallRole.BREAKPOINT_CONTINUE) == 2
 
@@ -1160,7 +1143,7 @@ async def test_stagnant_correction_resets_when_a_loser_changes_answer(prompts):
 @pytest.mark.asyncio
 async def test_bidirectional_challenge_carries_five_cleaned_steps_and_allows_two_rounds(prompts):
     answers = _one_vs_three_answers()
-    state: dict[str, object] = {"switched_once": False, "switched_id": None}
+    state = {"switched_once": False}
 
     def handler(messages, role, agent_id):
         prompt = messages[-1]["content"]
@@ -1189,12 +1172,10 @@ async def test_bidirectional_challenge_carries_five_cleaned_steps_and_allows_two
         if role == CallRole.ANONYMOUS_JUDGE:
             return judge_json(prompt, "always_a")
         if role == CallRole.BREAKPOINT_CONTINUE:
-            aid = int(agent_id)
-            if not state["switched_once"] and aid in {2, 3}:
+            if not state["switched_once"] and int(agent_id) == 1:
                 state["switched_once"] = True
-                state["switched_id"] = aid
                 return solution("CORRECT_STEP", "42")
-            if state["switched_once"] and aid in (0, state["switched_id"]):
+            if int(agent_id) in (0, 1) and state["switched_once"]:
                 return solution("CORRECT_STEP", "42")
             return solution("WRONG_STEP", "7")
         raise AssertionError(role)
@@ -1355,342 +1336,3 @@ async def test_downstream_diverge_hint_maps_to_step_and_post_chain_in_continue_p
             "corrected step four multiplying by 3",
             "recomputed final conclusion",
         ]
-
-
-@pytest.mark.asyncio
-async def test_cross_round_cache_avoids_rejudge_and_dedups_ledger(prompts):
-    answers = _one_vs_three_answers()
-    captured: dict[str, EpisodeScratch] = {}
-
-    class _ScratchCaptureProtocol(DivergeTopoProtocol):
-        async def evolve_round(self, *args, **kwargs):
-            outcome = await super().evolve_round(*args, **kwargs)
-            captured["scratch"] = current_scratch()
-            return outcome
-
-    def handler(messages, role, agent_id):
-        prompt = messages[-1]["content"]
-        if role == CallRole.INITIAL_ROLLOUT:
-            marker, answer = answers[int(agent_id)]
-            return solution(marker, answer)
-        if role == CallRole.DIVERGENCE_LOCATE:
-            return _step_locate_json(prompt)
-        if role == CallRole.ANONYMOUS_JUDGE:
-            return judge_json(prompt, "correct_step")
-        if role == CallRole.BREAKPOINT_CONTINUE:
-            # Soft rollback keeps every trajectory unchanged so Round 2 meets the exact same pair.
-            return "I could not finish the derivation."
-        raise AssertionError(role)
-
-    client = MockLLMClient(handler)
-    episode = await make_protocol(
-        _ScratchCaptureProtocol,
-        client,
-        prompts,
-        method(
-            num_agents=4,
-            max_rounds=2,
-            max_tie_challenges=0,
-            rollout={"preserve_majority_anchor": True},
-        ),
-    ).run(problem("42", "cross-round-cache"))
-
-    assert episode.num_rounds == 2
-    assert roles(client).count(CallRole.DIVERGENCE_LOCATE) == 1
-    assert roles(client).count(CallRole.ANONYMOUS_JUDGE) == 2
-
-    scratch = captured["scratch"]
-    assert scratch.verdict_net_scores == {"42": 1.0, "7": -1.0}
-    assert scratch.direct_match_net == {"42|||7": 1.0, "7|||42": -1.0}
-    assert len(scratch.scored_verdict_pairs) == 1
-
-
-@pytest.mark.asyncio
-async def test_tie_challenge_preserves_majority_anchor_on_three_vs_one(prompts):
-    answers = {0: ("LEFT", "1")}
-    answers.update({agent_id: ("RIGHT", "7") for agent_id in range(1, 4)})
-    client = scripted("always_a", answers, solution("LEFT", "1"))
-    episode = await make_protocol(
-        DivergeTopoProtocol,
-        client,
-        prompts,
-        method(
-            num_agents=4,
-            max_rounds=1,
-            max_tie_challenges=1,
-            rollout={"preserve_majority_anchor": True, "preserve_challenge_anchor": True},
-        ),
-    ).run(problem("7", "tie-anchor-3v1"))
-
-    majority_group = next(
-        group for group in episode.rounds[0]["groups"] if group["canonical_answer"] == "7"
-    )
-    majority_rep = majority_group["representative_id"]
-    continue_calls = [
-        call for call in client.calls if call["role"] == CallRole.BREAKPOINT_CONTINUE
-    ]
-    assert len(continue_calls) == 3
-    assert majority_rep not in {call["agent_id"] for call in continue_calls}
-
-    rep_traj = next(
-        item for item in episode.final_trajectories if item["agent_id"] == majority_rep
-    )
-    assert rep_traj["canonical_answer"] == "7"
-    assert [step["content"] for step in rep_traj["steps"]] == ["shared start", "RIGHT"]
-
-
-@pytest.mark.asyncio
-async def test_tie_challenge_defaults_to_challenging_all_agents_on_three_vs_one(prompts):
-    answers = {0: ("LEFT", "1")}
-    answers.update({agent_id: ("RIGHT", "7") for agent_id in range(1, 4)})
-    client = scripted("always_a", answers, solution("LEFT", "1"))
-    episode = await make_protocol(
-        DivergeTopoProtocol,
-        client,
-        prompts,
-        method(
-            num_agents=4,
-            max_rounds=1,
-            max_tie_challenges=1,
-            rollout={"preserve_majority_anchor": True},
-        ),
-    ).run(problem("7", "tie-no-anchor-3v1"))
-
-    continue_calls = [
-        call for call in client.calls if call["role"] == CallRole.BREAKPOINT_CONTINUE
-    ]
-    assert sorted(call["agent_id"] for call in continue_calls) == [0, 1, 2, 3]
-    edges = episode.rounds[0]["edges"]
-    assert len(edges) == 4
-    assert {edge["kind"] for edge in edges} == {"challenge"}
-    assert {edge["target"] for edge in edges} == {0, 1, 2, 3}
-
-
-@pytest.mark.asyncio
-async def test_two_vs_two_correction_preserves_loser_anchor_in_first_round(prompts):
-    answers = {
-        0: ("CORRECT_STEP", "42"),
-        1: ("CORRECT_STEP", "42"),
-        2: ("WRONG_STEP", "7"),
-        3: ("WRONG_STEP", "7"),
-    }
-
-    def handler(messages, role, agent_id):
-        prompt = messages[-1]["content"]
-        if role == CallRole.INITIAL_ROLLOUT:
-            marker, answer = answers[int(agent_id)]
-            return solution(marker, answer)
-        if role == CallRole.DIVERGENCE_LOCATE:
-            return _step_locate_json(prompt)
-        if role == CallRole.ANONYMOUS_JUDGE:
-            return judge_json(prompt, "correct_step")
-        if role == CallRole.BREAKPOINT_CONTINUE:
-            return solution("WRONG_STEP", "7")
-        raise AssertionError(role)
-
-    client = MockLLMClient(handler)
-    episode = await make_protocol(
-        DivergeTopoProtocol,
-        client,
-        prompts,
-        method(
-            num_agents=4,
-            max_rounds=3,
-            max_tie_challenges=0,
-            rollout={"preserve_majority_anchor": True, "preserve_equal_size_anchor": True},
-        ),
-    ).run(problem("42", "two-vs-two-anchor"))
-
-    loser_group = next(
-        group for group in episode.rounds[0]["groups"] if group["canonical_answer"] == "7"
-    )
-    loser_rep = loser_group["representative_id"]
-    loser_non_rep = set(loser_group["member_ids"]) - {loser_rep}
-
-    r1_edges = episode.rounds[0]["edges"]
-    assert {edge["kind"] for edge in r1_edges} == {"correction"}
-    assert {edge["target"] for edge in r1_edges} == loser_non_rep
-    assert loser_rep not in {edge["target"] for edge in r1_edges}
-
-    r2_edges = episode.rounds[1]["edges"]
-    assert {edge["kind"] for edge in r2_edges} == {"correction"}
-    assert {edge["target"] for edge in r2_edges} == {2, 3}
-    assert loser_rep in {edge["target"] for edge in r2_edges}
-
-    assert episode.stop_reason == "veto_stalemate"
-    assert episode.num_rounds == 3
-    assert episode.rounds[2]["edges"] == []
-
-
-@pytest.mark.asyncio
-async def test_two_vs_two_correction_revises_all_losers_by_default_while_one_vs_three_preserves_anchor(
-    prompts,
-):
-    answers_2v2 = {
-        0: ("CORRECT_STEP", "42"),
-        1: ("CORRECT_STEP", "42"),
-        2: ("WRONG_STEP", "7"),
-        3: ("WRONG_STEP", "7"),
-    }
-
-    def handler_2v2(messages, role, agent_id):
-        prompt = messages[-1]["content"]
-        if role == CallRole.INITIAL_ROLLOUT:
-            marker, answer = answers_2v2[int(agent_id)]
-            return solution(marker, answer)
-        if role == CallRole.DIVERGENCE_LOCATE:
-            return _step_locate_json(prompt)
-        if role == CallRole.ANONYMOUS_JUDGE:
-            return judge_json(prompt, "correct_step")
-        if role == CallRole.BREAKPOINT_CONTINUE:
-            return solution("WRONG_STEP", "7")
-        raise AssertionError(role)
-
-    client_2v2 = MockLLMClient(handler_2v2)
-    episode_2v2 = await make_protocol(
-        DivergeTopoProtocol,
-        client_2v2,
-        prompts,
-        method(
-            num_agents=4,
-            max_rounds=3,
-            max_tie_challenges=0,
-            rollout={"preserve_majority_anchor": True},
-        ),
-    ).run(problem("42", "two-vs-two-no-anchor"))
-
-    r1_edges = episode_2v2.rounds[0]["edges"]
-    assert {edge["kind"] for edge in r1_edges} == {"correction"}
-    assert {edge["target"] for edge in r1_edges} == {2, 3}
-    assert episode_2v2.stop_reason == "veto_stalemate"
-    assert episode_2v2.num_rounds == 2
-    assert episode_2v2.rounds[1]["edges"] == []
-    assert roles(client_2v2).count(CallRole.BREAKPOINT_CONTINUE) == 2
-
-    answers_1v3 = _one_vs_three_answers()
-
-    def handler_1v3(messages, role, agent_id):
-        prompt = messages[-1]["content"]
-        if role == CallRole.INITIAL_ROLLOUT:
-            marker, answer = answers_1v3[int(agent_id)]
-            return solution(marker, answer)
-        if role == CallRole.DIVERGENCE_LOCATE:
-            return _step_locate_json(prompt)
-        if role == CallRole.ANONYMOUS_JUDGE:
-            return judge_json(prompt, "correct_step")
-        if role == CallRole.BREAKPOINT_CONTINUE:
-            return solution("WRONG_STEP", "7")
-        raise AssertionError(role)
-
-    client_1v3 = MockLLMClient(handler_1v3)
-    episode_1v3 = await make_protocol(
-        DivergeTopoProtocol,
-        client_1v3,
-        prompts,
-        method(
-            num_agents=4,
-            max_rounds=1,
-            max_tie_challenges=0,
-            rollout={"preserve_majority_anchor": True},
-        ),
-    ).run(problem("42", "one-vs-three-anchor"))
-
-    loser_group = next(
-        group for group in episode_1v3.rounds[0]["groups"] if group["canonical_answer"] == "7"
-    )
-    loser_rep = loser_group["representative_id"]
-    loser_non_rep = set(loser_group["member_ids"]) - {loser_rep}
-    r1_1v3_edges = episode_1v3.rounds[0]["edges"]
-    assert {edge["kind"] for edge in r1_1v3_edges} == {"correction"}
-    assert {edge["target"] for edge in r1_1v3_edges} == loser_non_rep
-    assert loser_rep not in {edge["target"] for edge in r1_1v3_edges}
-
-
-@pytest.mark.asyncio
-async def test_four_group_all_tie_delivers_two_distinct_peer_chains_without_boxed(prompts):
-    answers = {
-        0: ("G0", "10"),
-        1: ("G1", "20"),
-        2: ("G2", "30"),
-        3: ("G3", "40"),
-    }
-
-    def _tag_and_ans(block: str) -> tuple[str, str]:
-        for marker, ans in answers.values():
-            if marker in block:
-                return marker, ans
-        raise AssertionError(f"marker not found in {block}")
-
-    def handler(messages, role, agent_id):
-        prompt = messages[-1]["content"]
-        if role == CallRole.INITIAL_ROLLOUT:
-            marker, answer = answers[int(agent_id)]
-            return solution(marker, answer)
-        if role == CallRole.DIVERGENCE_LOCATE:
-            left = between(prompt, "Solution U:", "Solution V:")
-            right = between(prompt, "Solution V:", "Return JSON")
-            u_tag, u_ans = _tag_and_ans(left)
-            v_tag, v_ans = _tag_and_ans(right)
-            payload = json.loads(locate_json(prompt))
-            payload["u_post_chain"] = [
-                f"CHAIN_{u_tag}_STEP_1 \\boxed{{{u_ans}}}",
-                f"CHAIN_{u_tag}_STEP_2",
-            ]
-            payload["v_post_chain"] = [
-                f"CHAIN_{v_tag}_STEP_1 \\boxed{{{v_ans}}}",
-                f"CHAIN_{v_tag}_STEP_2",
-            ]
-            payload["u_challenge_to_v"] = f"CHAL_{u_tag}_TO_{v_tag}"
-            payload["v_challenge_to_u"] = f"CHAL_{v_tag}_TO_{u_tag}"
-            return json.dumps(payload)
-        if role == CallRole.ANONYMOUS_JUDGE:
-            return judge_json(prompt, "always_a")
-        if role == CallRole.BREAKPOINT_CONTINUE:
-            marker, answer = answers[int(agent_id)]
-            return solution(marker, answer)
-        raise AssertionError(role)
-
-    client = MockLLMClient(handler)
-    episode = await make_protocol(
-        DivergeTopoProtocol,
-        client,
-        prompts,
-        method(
-            num_agents=4,
-            max_rounds=1,
-            max_tie_challenges=1,
-            challenge_max_peers=2,
-        ),
-    ).run(problem("10", "four-group-all-tie"))
-
-    assert roles(client).count(CallRole.DIVERGENCE_LOCATE) == 3
-
-    continue_calls = [
-        call for call in client.calls if call["role"] == CallRole.BREAKPOINT_CONTINUE
-    ]
-    assert sorted(call["agent_id"] for call in continue_calls) == [0, 1, 2, 3]
-    for call in continue_calls:
-        aid = call["agent_id"]
-        rendered = call["messages"][-1]["content"]
-        chain_block = between(
-            rendered,
-            "Peer's compact key derivation chain after the divergence (no final answer):\n",
-            "\n\nRe-examine",
-        )
-        assert "--- Competing Path 1 ---" in chain_block
-        assert "--- Competing Path 2 ---" in chain_block
-        assert f"CHAIN_G{aid}_STEP_1" not in chain_block
-        distinct_peers = [
-            gid for gid in range(4) if gid != aid and f"CHAIN_G{gid}_STEP_1" in chain_block
-        ]
-        assert len(distinct_peers) == 2
-        assert "\\boxed{" not in chain_block
-
-    edges = episode.rounds[0]["edges"]
-    assert {edge["kind"] for edge in edges} == {"challenge"}
-    assert len(edges) == 8
-    for aid in range(4):
-        target_edges = [edge for edge in edges if edge["target"] == aid]
-        assert len(target_edges) == 2
-        assert len({edge["source"] for edge in target_edges}) == 2
-        assert aid not in {edge["source"] for edge in target_edges}

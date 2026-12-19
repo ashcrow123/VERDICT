@@ -11,9 +11,8 @@ from diverge_topo.components.divergence import (
     orient_crux,
     strip_boxed,
     strip_final_answer_sentences,
-    trajectory_fingerprint,
 )
-from diverge_topo.components.judge import AnonymousStepJudge, VerdictCache
+from diverge_topo.components.judge import AnonymousStepJudge
 from diverge_topo.components.rollout_guard import (
     BreakpointRolloutEngine,
     ReviseResult,
@@ -24,18 +23,10 @@ from diverge_topo.components.rollout_guard import (
 )
 from diverge_topo.components.tournament import TournamentScheduler
 from diverge_topo.domain.metrics_schema import TokenLedger, estimate_tokens
-from diverge_topo.domain.models import (
-    CorrectionPacket,
-    DivergenceCrux,
-    JudgeVerdict,
-    OpinionGroup,
-    Trajectory,
-)
+from diverge_topo.domain.models import CorrectionPacket, DivergenceCrux, OpinionGroup, Trajectory
 from diverge_topo.domain.topology import DirectedEdge
 from diverge_topo.protocols.base import (
     CollaborationProtocol,
-    EpisodeScratch,
-    ReadoutDecision,
     RoundOutcome,
     current_scratch,
     is_pair_vetoed,
@@ -192,10 +183,9 @@ def _append_pair_challenge_jobs(
     group_a: OpinionGroup,
     group_b: OpinionGroup,
     crux: DivergenceCrux,
-    challenge_jobs: list[tuple[int, int, tuple[tuple[int, int], ...], str, str]],
+    challenge_jobs: list[tuple[int, int, int, int, str, str]],
     scheduled: set[int],
     max_steps: int,
-    preserve_anchor: bool = True,
 ) -> list[tuple[int, str]]:
     a_challenge_to_b, a_direction, b_challenge_to_a, b_direction = _orient_challenge_sides(
         crux,
@@ -205,40 +195,30 @@ def _append_pair_challenge_jobs(
     )
     targets: list[tuple[int, str]] = []
     for member_id in group_a.member_ids:
-        if (
-            preserve_anchor
-            and len(group_a.member_ids) >= 2
-            and member_id == group_a.representative_id
-        ):
-            continue
         if member_id in scheduled:
             continue
         scheduled.add(member_id)
         challenge_jobs.append(
             (
                 member_id,
+                group_b.representative_id,
+                group_b.group_id,
                 group_a.group_id,
-                ((group_b.representative_id, group_b.group_id),),
                 b_challenge_to_a,
                 b_direction,
             )
         )
         targets.append((member_id, group_a.canonical_answer or ""))
     for member_id in group_b.member_ids:
-        if (
-            preserve_anchor
-            and len(group_b.member_ids) >= 2
-            and member_id == group_b.representative_id
-        ):
-            continue
         if member_id in scheduled:
             continue
         scheduled.add(member_id)
         challenge_jobs.append(
             (
                 member_id,
+                group_a.representative_id,
+                group_a.group_id,
                 group_b.group_id,
-                ((group_a.representative_id, group_a.group_id),),
                 a_challenge_to_b,
                 a_direction,
             )
@@ -279,103 +259,16 @@ class DivergeTopoProtocol(CollaborationProtocol):
             return (left or "") == (right or "")
         return bool(self.matcher.equivalent(left, right))
 
-    def _build_locator_and_judge(
-        self,
-        scratch: EpisodeScratch,
-    ) -> tuple[DivergenceLocator, AnonymousStepJudge, VerdictCache | None]:
-        control_max_tokens = min(self.max_tokens, self.method.control_max_tokens)
-        judge_max_tokens = min(self.max_tokens, self.method.judge_max_tokens)
-        locator = DivergenceLocator(
-            self.llm,
-            self.prompts,
-            truncate_downstream=self.method.divergence.truncate_downstream,
-            temperature=self.method.locate_temperature,
-            max_tokens=control_max_tokens,
-            cache=CruxCache(scratch.crux_cache),
-            reasoning_effort=self.method.control_reasoning_effort,
-        )
-        judge = AnonymousStepJudge(
-            self.llm,
-            self.prompts,
-            self.method.judge,
-            temperature=self.method.judge_temperature,
-            max_tokens=judge_max_tokens,
-            reasoning_effort=self.method.judge_reasoning_effort,
-        )
-        verdict_cache = (
-            VerdictCache(scratch.verdict_cache)
-            if (self.method.judge.stateless_context and self.method.judge.blind_group_size)
-            else None
-        )
-        return locator, judge, verdict_cache
-
-    def _record_verdict_to_ledger(
-        self,
-        scratch: EpisodeScratch,
-        group_u: OpinionGroup,
-        group_v: OpinionGroup,
-        verdict: JudgeVerdict,
-        traj_map: dict[int, Trajectory],
-    ) -> bool:
-        if verdict.outcome not in {"U_WINS", "V_WINS"}:
-            return False
-        left_traj = traj_map.get(group_u.representative_id)
-        right_traj = traj_map.get(group_v.representative_id)
-        if left_traj is None or right_traj is None:
-            return False
-        hu = trajectory_fingerprint(left_traj)
-        hv = trajectory_fingerprint(right_traj)
-        dedup_key = f"{min(hu, hv)}|||{max(hu, hv)}"
-        if dedup_key in scratch.scored_verdict_pairs:
-            return False
-        win_group, lose_group = (
-            (group_u, group_v) if verdict.outcome == "U_WINS" else (group_v, group_u)
-        )
-        for group, delta in ((win_group, 1.0), (lose_group, -1.0)):
-            if not group.canonical_answer:
-                continue
-            key = resolve_equiv_key(
-                scratch.verdict_net_scores,
-                group.canonical_answer,
-                self.matcher,
-            )
-            if not key:
-                continue
-            scratch.verdict_net_scores[key] = (
-                float(scratch.verdict_net_scores.get(key, 0.0)) + delta
-            )
-        win_key = resolve_equiv_key(
-            scratch.verdict_net_scores,
-            win_group.canonical_answer or "",
-            self.matcher,
-        )
-        lose_key = resolve_equiv_key(
-            scratch.verdict_net_scores,
-            lose_group.canonical_answer or "",
-            self.matcher,
-        )
-        if win_key and lose_key:
-            forward_key = f"{win_key}|||{lose_key}"
-            reverse_key = f"{lose_key}|||{win_key}"
-            scratch.direct_match_net[forward_key] = (
-                float(scratch.direct_match_net.get(forward_key, 0.0)) + 1.0
-            )
-            scratch.direct_match_net[reverse_key] = (
-                float(scratch.direct_match_net.get(reverse_key, 0.0)) - 1.0
-            )
-        scratch.scored_verdict_pairs.add(dedup_key)
-        return True
-
     async def _execute_challenge_jobs(
         self,
         engine: BreakpointRolloutEngine,
         question: str,
         traj_map: dict[int, Trajectory],
-        challenge_jobs: list[tuple[int, int, tuple[tuple[int, int], ...], str, str]],
+        challenge_jobs: list[tuple[int, int, int, int, str, str]],
         next_round: int,
         ledger: TokenLedger,
     ) -> tuple[dict[int, Trajectory], list[DirectedEdge]]:
-        for _member_id, _target_group, _sources, text, alt in challenge_jobs:
+        for _member_id, _source, _source_group, _target_group, text, alt in challenge_jobs:
             ledger.add_comm(estimate_tokens(f"{text}\n{alt}".strip()))
         outcomes: list[ReviseResult] = await asyncio.gather(
             *(
@@ -388,8 +281,9 @@ class DivergeTopoProtocol(CollaborationProtocol):
                 )
                 for (
                     member_id,
+                    _source,
+                    _source_group,
                     _target_group,
-                    _sources,
                     challenge_text,
                     alt_direction,
                 ) in challenge_jobs
@@ -399,22 +293,22 @@ class DivergeTopoProtocol(CollaborationProtocol):
         challenge_edges: list[DirectedEdge] = []
         for (
             member_id,
-            target_group_id,
-            sources,
+            source_id,
+            source_group,
+            target_group,
             _challenge_text,
             _alt_direction,
         ), outcome in zip(challenge_jobs, outcomes):
             updates_by_agent_id[member_id] = outcome.trajectory
-            for source_id, source_group in sources:
-                challenge_edges.append(
-                    DirectedEdge(
-                        source=source_id,
-                        target=member_id,
-                        kind="challenge",
-                        group_source=source_group,
-                        group_target=target_group_id,
-                    )
+            challenge_edges.append(
+                DirectedEdge(
+                    source=source_id,
+                    target=member_id,
+                    kind="challenge",
+                    group_source=source_group,
+                    group_target=target_group,
                 )
+            )
         return updates_by_agent_id, challenge_edges
 
     async def evolve_round(
@@ -448,7 +342,25 @@ class DivergeTopoProtocol(CollaborationProtocol):
 
         traj_map = {item.agent_id: item for item in trajectories}
         scratch = current_scratch()
-        locator, judge, verdict_cache = self._build_locator_and_judge(scratch)
+        control_max_tokens = min(self.max_tokens, self.method.control_max_tokens)
+        judge_max_tokens = min(self.max_tokens, self.method.judge_max_tokens)
+        locator = DivergenceLocator(
+            self.llm,
+            self.prompts,
+            truncate_downstream=self.method.divergence.truncate_downstream,
+            temperature=self.method.locate_temperature,
+            max_tokens=control_max_tokens,
+            cache=CruxCache(),
+            reasoning_effort=self.method.control_reasoning_effort,
+        )
+        judge = AnonymousStepJudge(
+            self.llm,
+            self.prompts,
+            self.method.judge,
+            temperature=self.method.judge_temperature,
+            max_tokens=judge_max_tokens,
+            reasoning_effort=self.method.judge_reasoning_effort,
+        )
         history = ""
         if not self.method.judge.stateless_context:
             history = "\n\n".join(item.raw_response for item in trajectories)
@@ -459,8 +371,6 @@ class DivergeTopoProtocol(CollaborationProtocol):
             seed=self.seed,
             round_idx=round_idx,
             all_agent_ids=tuple(sorted(traj_map)),
-            verdict_cache=verdict_cache,
-            verify_indirect_losers=self.method.verify_indirect_losers,
         ).run(
             problem.question,
             groups,
@@ -485,7 +395,7 @@ class DivergeTopoProtocol(CollaborationProtocol):
                 scratch.tie_challenge_rounds += 1
                 scratch.last_tie_signature = signature
                 group_by_id = {group.group_id: group for group in groups}
-                sorted_ties = sorted(
+                selected = sorted(
                     tie_matches,
                     key=lambda match: (
                         -(
@@ -495,7 +405,7 @@ class DivergeTopoProtocol(CollaborationProtocol):
                         match.group_u,
                         match.group_v,
                     ),
-                )
+                )[:2]
                 engine = BreakpointRolloutEngine(
                     self.llm,
                     self.matcher,
@@ -507,155 +417,20 @@ class DivergeTopoProtocol(CollaborationProtocol):
                 )
                 next_round = round_idx + 1
                 challenge_jobs: list[
-                    tuple[int, int, tuple[tuple[int, int], ...], str, str]
+                    tuple[int, int, int, int, str, str]
                 ] = []
                 scheduled: set[int] = set()
-                if len(groups) == 2 or self.method.challenge_max_peers < 2:
-                    selected = sorted_ties[:2]
-                    for match in selected:
-                        group_u = group_by_id[match.group_u]
-                        group_v = group_by_id[match.group_v]
-                        _append_pair_challenge_jobs(
-                            group_u,
-                            group_v,
-                            match.crux,
-                            challenge_jobs,
-                            scheduled,
-                            self.method.challenge_chain_steps,
-                            preserve_anchor=self.method.rollout.preserve_challenge_anchor,
-                        )
-                else:
-                    peers_by_group: dict[int, list[tuple[OpinionGroup, str, str]]] = {
-                        g.group_id: [] for g in groups
-                    }
-                    seen_by_group: dict[int, set[int]] = {
-                        g.group_id: set() for g in groups
-                    }
-                    group_direction_pool: dict[int, str] = {}
-                    for match in sorted_ties:
-                        group_u = group_by_id[match.group_u]
-                        group_v = group_by_id[match.group_v]
-                        u_chal_to_v, u_dir, v_chal_to_u, v_dir = _orient_challenge_sides(
-                            match.crux,
-                            group_u,
-                            group_v,
-                            max_steps=self.method.challenge_chain_steps,
-                        )
-                        if u_dir and group_u.group_id not in group_direction_pool:
-                            group_direction_pool[group_u.group_id] = u_dir
-                        if v_dir and group_v.group_id not in group_direction_pool:
-                            group_direction_pool[group_v.group_id] = v_dir
-                        if group_v.group_id not in seen_by_group[group_u.group_id]:
-                            peers_by_group[group_u.group_id].append(
-                                (group_v, v_chal_to_u, v_dir)
-                            )
-                            seen_by_group[group_u.group_id].add(group_v.group_id)
-                        if group_u.group_id not in seen_by_group[group_v.group_id]:
-                            peers_by_group[group_v.group_id].append(
-                                (group_u, u_chal_to_v, u_dir)
-                            )
-                            seen_by_group[group_v.group_id].add(group_u.group_id)
-
-                    max_peers = min(self.method.challenge_max_peers, len(groups) - 1)
-                    crux_cache = CruxCache(scratch.crux_cache)
-                    groups_by_priority = sorted(
-                        groups, key=lambda g: (-len(g.member_ids), g.group_id)
+                for match in selected:
+                    group_u = group_by_id[match.group_u]
+                    group_v = group_by_id[match.group_v]
+                    _append_pair_challenge_jobs(
+                        group_u,
+                        group_v,
+                        match.crux,
+                        challenge_jobs,
+                        scheduled,
+                        self.method.challenge_chain_steps,
                     )
-                    for target_group in groups_by_priority:
-                        seen_ids = seen_by_group[target_group.group_id]
-                        if len(peers_by_group[target_group.group_id]) < max_peers:
-                            ht = trajectory_fingerprint(
-                                traj_map[target_group.representative_id]
-                            )
-                            for peer in groups_by_priority:
-                                if (
-                                    peer.group_id == target_group.group_id
-                                    or peer.group_id in seen_ids
-                                ):
-                                    continue
-                                hp = trajectory_fingerprint(
-                                    traj_map[peer.representative_id]
-                                )
-                                cached_crux = crux_cache.get_by_fingerprints(
-                                    ht, hp, target_group.group_id, peer.group_id
-                                )
-                                if cached_crux is not None:
-                                    _, _, p_chal_to_t, p_dir = _orient_challenge_sides(
-                                        cached_crux,
-                                        target_group,
-                                        peer,
-                                        max_steps=self.method.challenge_chain_steps,
-                                    )
-                                    peers_by_group[target_group.group_id].append(
-                                        (peer, p_chal_to_t, p_dir)
-                                    )
-                                    seen_ids.add(peer.group_id)
-                                    if (
-                                        len(peers_by_group[target_group.group_id])
-                                        >= max_peers
-                                    ):
-                                        break
-                        if len(peers_by_group[target_group.group_id]) < max_peers:
-                            for peer in groups_by_priority:
-                                if (
-                                    peer.group_id == target_group.group_id
-                                    or peer.group_id in seen_ids
-                                ):
-                                    continue
-                                peer_dir = group_direction_pool.get(peer.group_id, "")
-                                if peer_dir:
-                                    peers_by_group[target_group.group_id].append(
-                                        (peer, _DEFAULT_CHALLENGE, peer_dir)
-                                    )
-                                    seen_ids.add(peer.group_id)
-                                    if (
-                                        len(peers_by_group[target_group.group_id])
-                                        >= max_peers
-                                    ):
-                                        break
-
-                        chosen_peers = peers_by_group[target_group.group_id][:max_peers]
-                        if not chosen_peers:
-                            continue
-                        if len(chosen_peers) == 1:
-                            peer, chal, alt = chosen_peers[0]
-                            challenge_text = chal
-                            alt_direction = alt
-                            sources: tuple[tuple[int, int], ...] = (
-                                (peer.representative_id, peer.group_id),
-                            )
-                        else:
-                            challenge_text = "\n\n".join(
-                                f"Peer {idx} challenge: {chal}"
-                                for idx, (_, chal, _) in enumerate(chosen_peers, start=1)
-                            )
-                            alt_direction = "\n\n".join(
-                                f"--- Competing Path {idx} ---\n{alt}"
-                                for idx, (_, _, alt) in enumerate(chosen_peers, start=1)
-                            )
-                            sources = tuple(
-                                (peer.representative_id, peer.group_id)
-                                for peer, _, _ in chosen_peers
-                            )
-                        for member_id in target_group.member_ids:
-                            if (
-                                self.method.rollout.preserve_challenge_anchor
-                                and len(target_group.member_ids) >= 2
-                                and member_id == target_group.representative_id
-                            ):
-                                continue
-                            if member_id in scheduled:
-                                continue
-                            scheduled.add(member_id)
-                            challenge_jobs.append(
-                                (
-                                    member_id,
-                                    target_group.group_id,
-                                    sources,
-                                    challenge_text,
-                                    alt_direction,
-                                )
-                            )
 
                 challenge_updates, challenge_edges = await self._execute_challenge_jobs(
                     engine,
@@ -726,12 +501,52 @@ class DivergeTopoProtocol(CollaborationProtocol):
 
         group_by_id = {group.group_id: group for group in groups}
         for match in result.matches:
-            group_u = group_by_id.get(match.group_u)
-            group_v = group_by_id.get(match.group_v)
-            if group_u is None or group_v is None:
+            outcome = match.verdict.outcome
+            if outcome == "TIE":
                 continue
-            self._record_verdict_to_ledger(
-                scratch, group_u, group_v, match.verdict, traj_map
+            if outcome == "U_WINS":
+                win_id, lose_id = match.group_u, match.group_v
+            elif outcome == "V_WINS":
+                win_id, lose_id = match.group_v, match.group_u
+            else:
+                continue
+            for group_id, delta in ((win_id, 1.0), (lose_id, -1.0)):
+                group = group_by_id.get(group_id)
+                if group is None or not group.canonical_answer:
+                    continue
+                key = resolve_equiv_key(
+                    scratch.verdict_net_scores,
+                    group.canonical_answer,
+                    self.matcher,
+                )
+                if not key:
+                    continue
+                scratch.verdict_net_scores[key] = (
+                    float(scratch.verdict_net_scores.get(key, 0.0)) + delta
+                )
+            win_group = group_by_id.get(win_id)
+            lose_group = group_by_id.get(lose_id)
+            if win_group is None or lose_group is None:
+                continue
+            win_key = resolve_equiv_key(
+                scratch.verdict_net_scores,
+                win_group.canonical_answer or "",
+                self.matcher,
+            )
+            lose_key = resolve_equiv_key(
+                scratch.verdict_net_scores,
+                lose_group.canonical_answer or "",
+                self.matcher,
+            )
+            if not win_key or not lose_key:
+                continue
+            forward_key = f"{win_key}|||{lose_key}"
+            reverse_key = f"{lose_key}|||{win_key}"
+            scratch.direct_match_net[forward_key] = (
+                float(scratch.direct_match_net.get(forward_key, 0.0)) + 1.0
+            )
+            scratch.direct_match_net[reverse_key] = (
+                float(scratch.direct_match_net.get(reverse_key, 0.0)) - 1.0
             )
 
         engine = BreakpointRolloutEngine(
@@ -752,9 +567,7 @@ class DivergeTopoProtocol(CollaborationProtocol):
 
         scheduled: set[int] = set()
         revise_jobs: list[tuple[int, tuple[str, str], int, str, str, CorrectionPacket]] = []
-        stagnant_challenge_jobs: list[
-            tuple[int, int, tuple[tuple[int, int], ...], str, str]
-        ] = []
+        stagnant_challenge_jobs: list[tuple[int, int, int, int, str, str]] = []
         stagnant_challenge_targets: dict[str, list[tuple[int, str]]] = {}
         stagnant_challenge_triggered = False
 
@@ -769,15 +582,10 @@ class DivergeTopoProtocol(CollaborationProtocol):
             crux = result.crux_for(loser.group_id)
             if crux is None:
                 crux = await locator.find(problem.question, winner, loser, traj_map)
-            size_protected = (
-                len(winner.member_ids) <= len(loser.member_ids)
-                if self.method.rollout.preserve_equal_size_anchor
-                else len(winner.member_ids) < len(loser.member_ids)
-            )
             anchor_protected = (
                 self.method.rollout.preserve_majority_anchor
                 and len(loser.member_ids) >= 2
-                and size_protected
+                and len(winner.member_ids) < len(loser.member_ids)
             )
             unlock_anchor = False
             if stagnant_count == 1:
@@ -789,7 +597,6 @@ class DivergeTopoProtocol(CollaborationProtocol):
                         stagnant_challenge_jobs,
                         scheduled,
                         self.method.challenge_chain_steps,
-                        preserve_anchor=self.method.rollout.preserve_challenge_anchor,
                     )
                     if targets:
                         stagnant_challenge_triggered = True
@@ -1042,124 +849,4 @@ class DivergeTopoProtocol(CollaborationProtocol):
             early_stop=False,
             stop_reason="",
             winner_answer=winner.canonical_answer,
-        )
-
-    async def readout_async(
-        self,
-        problem: ProblemSample,
-        trajectories: list[Trajectory],
-        winner_answer: str | None,
-        stop_reason: str,
-    ) -> ReadoutDecision:
-        if (
-            self.method.final_readout != "verdict_then_majority"
-            or stop_reason not in {"tie", "veto_stalemate", "max_rounds"}
-        ):
-            return self.readout(trajectories, winner_answer, stop_reason, problem.id)
-
-        voting = self._voting_trajectories(trajectories)
-        groups = self.group_answers(voting)
-        by_id = {item.agent_id: item for item in voting}
-        scratch = current_scratch()
-        logged, net_by_group, veto_by_group = self._build_verdict_readout_rows(
-            groups, scratch
-        )
-        if not groups:
-            return self._pack_verdict_readout(
-                by_id, logged, "verdict_then_majority", False, None
-            )
-
-        candidates = self._filter_veto_candidates(groups, veto_by_group)
-        if majority := self._strict_majority_candidate(groups, candidates):
-            return self._pack_verdict_readout(
-                by_id, logged, "evolved_majority", False, majority
-            )
-
-        tiebreaker_ran = False
-        tiebreaker_outcome = ""
-        tiebreaker_pair: list[int] | None = None
-        if len(candidates) >= 2:
-            c1, c2 = self._select_top_two_candidates(
-                candidates, voting, by_id, net_by_group
-            )
-            if dominant := self._dominant_pair_winner(c1, c2, net_by_group):
-                return self._pack_verdict_readout(
-                    by_id, logged, "dedup_verdict_dominant", False, dominant
-                )
-            if self.method.enable_final_tiebreaker:
-                traj_map = {**by_id, **{item.agent_id: item for item in trajectories}}
-                if c1.representative_id in traj_map and c2.representative_id in traj_map:
-                    locator, judge, verdict_cache = self._build_locator_and_judge(scratch)
-                    h1 = trajectory_fingerprint(traj_map[c1.representative_id])
-                    h2 = trajectory_fingerprint(traj_map[c2.representative_id])
-                    tiebreaker_pair = [c1.group_id, c2.group_id]
-                    cached_verdict = (
-                        verdict_cache.get_by_fingerprints(h1, h2, c1, c2)
-                        if verdict_cache is not None
-                        else None
-                    )
-                    if cached_verdict is not None:
-                        verdict = cached_verdict
-                        tiebreaker_ran = False
-                    else:
-                        history = (
-                            ""
-                            if self.method.judge.stateless_context
-                            else "\n\n".join(item.raw_response for item in trajectories)
-                        )
-                        scheduler = TournamentScheduler(
-                            locator,
-                            judge,
-                            history=history,
-                            seed=self.seed,
-                            round_idx=self.max_rounds + 1,
-                            all_agent_ids=tuple(sorted(traj_map)),
-                            verdict_cache=verdict_cache,
-                            verify_indirect_losers=False,
-                        )
-                        record, _ = await scheduler._evaluate_pair(
-                            problem.question, c1, c2, traj_map
-                        )
-                        verdict = record.verdict
-                        tiebreaker_ran = True
-                        self._record_verdict_to_ledger(
-                            scratch, c1, c2, verdict, traj_map
-                        )
-                        logged, net_by_group, _ = self._build_verdict_readout_rows(
-                            groups, scratch
-                        )
-                    tiebreaker_outcome = verdict.outcome
-                    if verdict.outcome == "U_WINS":
-                        return self._pack_verdict_readout(
-                            by_id,
-                            logged,
-                            "final_direct_tiebreaker",
-                            False,
-                            c1,
-                            tiebreaker_ran=tiebreaker_ran,
-                            tiebreaker_outcome=tiebreaker_outcome,
-                            tiebreaker_pair=tiebreaker_pair,
-                        )
-                    if verdict.outcome == "V_WINS":
-                        return self._pack_verdict_readout(
-                            by_id,
-                            logged,
-                            "final_direct_tiebreaker",
-                            False,
-                            c2,
-                            tiebreaker_ran=tiebreaker_ran,
-                            tiebreaker_outcome=tiebreaker_outcome,
-                            tiebreaker_pair=tiebreaker_pair,
-                        )
-
-        return self._verdict_readout_fallback(
-            voting,
-            candidates,
-            by_id,
-            logged,
-            net_by_group,
-            problem.id,
-            tiebreaker_ran=tiebreaker_ran,
-            tiebreaker_outcome=tiebreaker_outcome,
-            tiebreaker_pair=tiebreaker_pair,
         )
