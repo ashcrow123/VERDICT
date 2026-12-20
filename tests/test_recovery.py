@@ -109,6 +109,23 @@ def test_scratch_roundtrip_keeps_v2_tie_state_and_old_data_defaults():
     assert restored_old.stagnant_correction_pairs == {}
 
 
+def test_scratch_roundtrip_keeps_v31_caches_and_dedup_set():
+    scratch = EpisodeScratch(
+        crux_cache={"a|||b": {"consensus_prefix": ["s1"], "u_diverge_step_idx": 1}},
+        verdict_cache={"a|||b": {"outcome": "U_WINS", "rationale": "ok"}},
+        scored_verdict_pairs={"b|||a", "a|||b"},
+    )
+    restored = scratch_from_dict(json.loads(json.dumps(scratch_to_dict(scratch))))
+    assert restored.crux_cache == {"a|||b": {"consensus_prefix": ["s1"], "u_diverge_step_idx": 1}}
+    assert restored.verdict_cache == {"a|||b": {"outcome": "U_WINS", "rationale": "ok"}}
+    assert restored.scored_verdict_pairs == {"a|||b", "b|||a"}
+
+    bare = scratch_from_dict({})
+    assert bare.crux_cache == {}
+    assert bare.verdict_cache == {}
+    assert bare.scored_verdict_pairs == set()
+
+
 def test_v2_model_defaults_and_optional_post_groups_snapshot():
     crux = DivergenceCrux(1, 2, ("shared",), 2, 2, "left", "right")
     assert crux.u_post_chain == ()

@@ -127,10 +127,12 @@ def test_checkpoint_appends_and_skips_completed_ids(tmp_path):
 @pytest.mark.asyncio
 async def test_disk_cache_and_ledger_buckets(tmp_path):
     mock = MockLLMClient(lambda messages, role, agent_id: "ok")
-    cache = DiskCacheClient(
-        TelemetryClient(mock),
-        CacheConfig(enabled=True, directory=str(tmp_path)),
-        model="mock",
+    client = TelemetryClient(
+        DiskCacheClient(
+            mock,
+            CacheConfig(enabled=True, directory=str(tmp_path)),
+            model="mock",
+        )
     )
     ledger = TokenLedger()
     token = bind_ledger(ledger)
@@ -142,9 +144,9 @@ async def test_disk_cache_and_ledger_buckets(tmp_path):
             role=CallRole.DIVERGENCE_LOCATE,
             agent_id=None,
         )
-        await cache.complete([{"role": "user", "content": "same"}], **kwargs)
-        await cache.complete([{"role": "user", "content": "same"}], **kwargs)
-        await cache.complete(
+        await client.complete([{"role": "user", "content": "same"}], **kwargs)
+        await client.complete([{"role": "user", "content": "same"}], **kwargs)
+        await client.complete(
             [{"role": "user", "content": "same"}],
             temperature=0.7,
             max_tokens=16,
@@ -156,7 +158,25 @@ async def test_disk_cache_and_ledger_buckets(tmp_path):
         reset_ledger(token)
     assert len(mock.calls) == 2
     bucket = ledger.by_role[CallRole.DIVERGENCE_LOCATE.value]
-    assert bucket["calls"] == 1
+    assert bucket["calls"] == 2
     assert ledger.topo_control_tokens == bucket["prompt"] + bucket["completion"]
     assert estimate_tokens("") == 0
     assert estimate_tokens("abcd") >= 1
+
+
+def test_build_llm_wraps_disk_cache_inside_telemetry():
+    from diverge_topo.config import load_experiment
+    from diverge_topo.llm.factory import build_llm
+    from diverge_topo.paths import project_root
+
+    root = project_root()
+    config = load_experiment(
+        root / "configs/base.yaml",
+        root / "configs/methods/cot_single.yaml",
+        root / "configs/models/gpt41_mini.yaml",
+        root / "configs/datasets/math500.yaml",
+    )
+    router = build_llm(config)
+    outer = router.clients[0]
+    assert isinstance(outer, TelemetryClient)
+    assert isinstance(outer.inner, DiskCacheClient)

@@ -10,6 +10,21 @@ from diverge_topo.domain.models import CallRole
 from diverge_topo.llm.base import LLMResponse
 
 
+def is_minimax_model(model: str | None) -> bool:
+    return "minimax" in (model or "").casefold()
+
+
+def is_glm_model(model: str | None) -> bool:
+    return "glm" in (model or "").casefold()
+
+
+def coerce_reasoning_effort(model: str | None, effort: str | None) -> str | None:
+    """MiniMax 与 GLM 不接受 none，所有 none 调用兜底为 low。"""
+    if effort == "none" and (is_minimax_model(model) or is_glm_model(model)):
+        return "low"
+    return effort
+
+
 def chat_params(
     endpoint: ModelEndpoint,
     messages: list[dict[str, str]],
@@ -26,9 +41,8 @@ def chat_params(
         endpoint.completion_limit_param: max_tokens,
     }
     if endpoint.reasoning_effort is not None:
-        params["reasoning_effort"] = (
-            reasoning_effort if reasoning_effort is not None else endpoint.reasoning_effort
-        )
+        effective = reasoning_effort if reasoning_effort is not None else endpoint.reasoning_effort
+        params["reasoning_effort"] = coerce_reasoning_effort(endpoint.model, effective)
     if logprobs and endpoint.supports_logprobs:
         params["logprobs"] = True
         params["top_logprobs"] = 1

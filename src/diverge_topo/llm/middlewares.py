@@ -16,6 +16,7 @@ from diverge_topo.config import CacheConfig, RetryConfig
 from diverge_topo.domain.metrics_schema import TokenLedger
 from diverge_topo.domain.models import CallRole
 from diverge_topo.llm.base import LLMResponse
+from diverge_topo.llm.openai_compat import coerce_reasoning_effort
 from diverge_topo.paths import resolve_project_path
 
 _LEDGER: ContextVar[TokenLedger | None] = ContextVar("diverge_topo_ledger", default=None)
@@ -140,7 +141,7 @@ class TelemetryClient:
             reasoning_effort=reasoning_effort,
         )
         ledger = current_ledger()
-        if ledger is not None and not response.cached:
+        if ledger is not None:
             ledger.add_usage(role, response.prompt_tokens, response.completion_tokens)
         return response
 
@@ -172,6 +173,7 @@ class DiskCacheClient:
         effective_reasoning_effort = self.reasoning_effort
         if reasoning_effort is not None and self.reasoning_effort is not None:
             effective_reasoning_effort = reasoning_effort
+        effective_reasoning_effort = coerce_reasoning_effort(self.model, effective_reasoning_effort)
         payload = {
             "model": self.model,
             "messages": messages,

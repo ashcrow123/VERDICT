@@ -182,3 +182,77 @@ def test_strip_final_answer_sentences_handles_clauses_standalone_and_bold():
         _strip_final_answer_sentences("Assume the answer is 5 while checking.")
         == "Assume the answer is 5 while checking."
     )
+
+
+@pytest.mark.asyncio
+async def test_crux_cache_fingerprint_backing_survives_empty_cache_and_swaps(prompts):
+    payload = json.dumps(
+        {
+            "u_diverge_step": 1,
+            "v_diverge_step": 2,
+            "consensus_summary_steps": ["shared"],
+            "u_crux_claim": "u claim",
+            "v_crux_claim": "v claim",
+            "u_post_chain": ["u1", "u2"],
+            "v_post_chain": ["v1"],
+            "u_challenge_to_v": "u asks v",
+            "v_challenge_to_u": "v asks u",
+            "divergence_type": "logic_fallacy",
+        }
+    )
+    backing: dict[str, dict] = {}
+    llm = MockLLMClient(lambda messages, role, agent_id: payload)
+    first_cache = CruxCache(backing)
+    assert len(first_cache) == 0
+    locator = _locator(prompts, llm, cache=first_cache)
+    assert locator.cache is first_cache
+
+    left = _trajectory(0, ["u-step-1", "u-step-2"])
+    right = _trajectory(1, ["v-step-1", "v-step-2"])
+    first = await locator.find("q", _group(1, 0), _group(2, 1), {0: left, 1: right})
+    assert len(llm.calls) == 1
+    assert backing
+
+    second_llm = MockLLMClient(
+        lambda messages, role, agent_id: (_ for _ in ()).throw(
+            AssertionError("should hit fingerprint cache")
+        )
+    )
+    second_locator = _locator(prompts, second_llm, cache=CruxCache(backing))
+    reused_rev = await second_locator.find(
+        "q", _group(10, 5), _group(20, 6), {5: right, 6: left}
+    )
+    assert second_llm.calls == []
+    assert reused_rev.group_u == 10
+    assert reused_rev.group_v == 20
+    assert reused_rev.u_diverge_step_idx == first.v_diverge_step_idx
+    assert reused_rev.v_diverge_step_idx == first.u_diverge_step_idx
+    assert reused_rev.step_u_crux == first.step_v_crux
+    assert reused_rev.step_v_crux == first.step_u_crux
+    assert reused_rev.u_post_chain == ("v1",)
+    assert reused_rev.v_post_chain == ("u1", "u2")
+    assert reused_rev.u_challenge_to_v == "v asks u"
+    assert reused_rev.v_challenge_to_u == "u asks v"
+
+
+@pytest.mark.asyncio
+async def test_format_for_locator_defaults_to_4000_and_locator_forwards_max_input_chars(prompts):
+    long_traj = _trajectory(0, ["x" * 6000])
+    rendered_default = _format_for_locator(long_traj)
+    assert len(rendered_default) <= 4000
+
+    llm = MockLLMClient(lambda messages, role, agent_id: "{}")
+    locator = _locator(prompts, llm, max_input_chars=1200)
+    await locator.find(
+        "q",
+        _group(1, 0),
+        _group(2, 1),
+        {0: _trajectory(0, ["u" * 3000]), 1: _trajectory(1, ["v" * 3000])},
+    )
+    prompt = llm.calls[0]["messages"][-1]["content"]
+    u_section = prompt.split("Solution U:", 1)[1].split("Solution V:", 1)[0].strip()
+    v_section = prompt.split("Solution V:", 1)[1].split("Return JSON", 1)[0].strip()
+    assert len(u_section) <= 1200
+    assert len(v_section) <= 1200
+    assert "..." in u_section
+    assert "..." in v_section

@@ -11,8 +11,9 @@ from diverge_topo.components.divergence import (
     orient_crux,
     strip_boxed,
     strip_final_answer_sentences,
+    trajectory_fingerprint,
 )
-from diverge_topo.components.judge import AnonymousStepJudge
+from diverge_topo.components.judge import AnonymousStepJudge, VerdictCache
 from diverge_topo.components.rollout_guard import (
     BreakpointRolloutEngine,
     ReviseResult,
@@ -227,6 +228,9 @@ def _append_pair_challenge_jobs(
     return targets
 
 
+_EMPTY_ANSWER_SENTINEL = "__EMPTY__"
+
+
 @register_protocol("diverge_topo")
 class DivergeTopoProtocol(CollaborationProtocol):
     def _stagnation_pair_key(
@@ -238,26 +242,28 @@ class DivergeTopoProtocol(CollaborationProtocol):
         known_keys: dict[str, object] = dict(scratch.verdict_net_scores)
         for raw_key in scratch.stagnant_correction_pairs:
             for part in raw_key.split("|||"):
-                if part and part not in known_keys:
+                if part and part != _EMPTY_ANSWER_SENTINEL and part not in known_keys:
                     known_keys[part] = 0
-        win_key = resolve_equiv_key(
-            known_keys,
-            winner.canonical_answer or "",
-            self.matcher,
+        raw_win = (winner.canonical_answer or "").strip()
+        raw_lose = (loser.canonical_answer or "").strip()
+        win_key = (
+            resolve_equiv_key(known_keys, raw_win, self.matcher)
+            if raw_win
+            else _EMPTY_ANSWER_SENTINEL
         )
-        lose_key = resolve_equiv_key(
-            known_keys,
-            loser.canonical_answer or "",
-            self.matcher,
+        lose_key = (
+            resolve_equiv_key(known_keys, raw_lose, self.matcher)
+            if raw_lose
+            else _EMPTY_ANSWER_SENTINEL
         )
-        if not win_key or not lose_key:
-            return ""
         return f"{win_key}|||{lose_key}"
 
     def _answers_equivalent(self, left: str | None, right: str | None) -> bool:
-        if not left or not right:
-            return (left or "") == (right or "")
-        return bool(self.matcher.equivalent(left, right))
+        clean_left = (left or "").strip()
+        clean_right = (right or "").strip()
+        if not clean_left or not clean_right:
+            return clean_left == clean_right
+        return bool(self.matcher.equivalent(clean_left, clean_right))
 
     async def _execute_challenge_jobs(
         self,
@@ -350,8 +356,9 @@ class DivergeTopoProtocol(CollaborationProtocol):
             truncate_downstream=self.method.divergence.truncate_downstream,
             temperature=self.method.locate_temperature,
             max_tokens=control_max_tokens,
-            cache=CruxCache(),
+            cache=CruxCache(scratch.crux_cache),
             reasoning_effort=self.method.control_reasoning_effort,
+            max_input_chars=self.method.divergence.locator_max_chars,
         )
         judge = AnonymousStepJudge(
             self.llm,
@@ -360,6 +367,11 @@ class DivergeTopoProtocol(CollaborationProtocol):
             temperature=self.method.judge_temperature,
             max_tokens=judge_max_tokens,
             reasoning_effort=self.method.judge_reasoning_effort,
+        )
+        verdict_cache = (
+            VerdictCache(scratch.verdict_cache)
+            if (self.method.judge.stateless_context and self.method.judge.blind_group_size)
+            else None
         )
         history = ""
         if not self.method.judge.stateless_context:
@@ -371,6 +383,7 @@ class DivergeTopoProtocol(CollaborationProtocol):
             seed=self.seed,
             round_idx=round_idx,
             all_agent_ids=tuple(sorted(traj_map)),
+            verdict_cache=verdict_cache,
         ).run(
             problem.question,
             groups,
@@ -510,6 +523,17 @@ class DivergeTopoProtocol(CollaborationProtocol):
                 win_id, lose_id = match.group_v, match.group_u
             else:
                 continue
+            group_u = group_by_id.get(match.group_u)
+            group_v = group_by_id.get(match.group_v)
+            left_traj = traj_map.get(group_u.representative_id) if group_u is not None else None
+            right_traj = traj_map.get(group_v.representative_id) if group_v is not None else None
+            dedup_key: str | None = None
+            if left_traj is not None and right_traj is not None:
+                hu = trajectory_fingerprint(left_traj)
+                hv = trajectory_fingerprint(right_traj)
+                dedup_key = f"{min(hu, hv)}|||{max(hu, hv)}"
+                if dedup_key in scratch.scored_verdict_pairs:
+                    continue
             for group_id, delta in ((win_id, 1.0), (lose_id, -1.0)):
                 group = group_by_id.get(group_id)
                 if group is None or not group.canonical_answer:
@@ -526,28 +550,28 @@ class DivergeTopoProtocol(CollaborationProtocol):
                 )
             win_group = group_by_id.get(win_id)
             lose_group = group_by_id.get(lose_id)
-            if win_group is None or lose_group is None:
-                continue
-            win_key = resolve_equiv_key(
-                scratch.verdict_net_scores,
-                win_group.canonical_answer or "",
-                self.matcher,
-            )
-            lose_key = resolve_equiv_key(
-                scratch.verdict_net_scores,
-                lose_group.canonical_answer or "",
-                self.matcher,
-            )
-            if not win_key or not lose_key:
-                continue
-            forward_key = f"{win_key}|||{lose_key}"
-            reverse_key = f"{lose_key}|||{win_key}"
-            scratch.direct_match_net[forward_key] = (
-                float(scratch.direct_match_net.get(forward_key, 0.0)) + 1.0
-            )
-            scratch.direct_match_net[reverse_key] = (
-                float(scratch.direct_match_net.get(reverse_key, 0.0)) - 1.0
-            )
+            if win_group is not None and lose_group is not None:
+                win_key = resolve_equiv_key(
+                    scratch.verdict_net_scores,
+                    win_group.canonical_answer or "",
+                    self.matcher,
+                )
+                lose_key = resolve_equiv_key(
+                    scratch.verdict_net_scores,
+                    lose_group.canonical_answer or "",
+                    self.matcher,
+                )
+                if win_key and lose_key:
+                    forward_key = f"{win_key}|||{lose_key}"
+                    reverse_key = f"{lose_key}|||{win_key}"
+                    scratch.direct_match_net[forward_key] = (
+                        float(scratch.direct_match_net.get(forward_key, 0.0)) + 1.0
+                    )
+                    scratch.direct_match_net[reverse_key] = (
+                        float(scratch.direct_match_net.get(reverse_key, 0.0)) - 1.0
+                    )
+            if dedup_key is not None:
+                scratch.scored_verdict_pairs.add(dedup_key)
 
         engine = BreakpointRolloutEngine(
             self.llm,

@@ -44,6 +44,106 @@ def test_chat_params_override_endpoint_effort():
     assert params["reasoning_effort"] == "none"
 
 
+def test_chat_params_minimax_none_falls_back_to_low():
+    endpoint = ModelEndpoint(
+        name="minimax31_flash",
+        model="MiniMax/MiniMax-M3.1-Flash",
+        reasoning_effort="low",
+    )
+    params = chat_params(
+        endpoint,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=32,
+        logprobs=False,
+        reasoning_effort="none",
+    )
+    assert params["reasoning_effort"] == "low"
+
+
+def test_chat_params_minimax_endpoint_none_falls_back_to_low():
+    endpoint = ModelEndpoint(
+        name="minimax",
+        model="MiniMax-M3.1-Flash",
+        reasoning_effort="none",
+    )
+    params = chat_params(
+        endpoint,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=32,
+        logprobs=False,
+    )
+    assert params["reasoning_effort"] == "low"
+
+
+def test_chat_params_minimax_keeps_explicit_low():
+    endpoint = ModelEndpoint(
+        name="minimax31_flash",
+        model="minimax/minimax-m3.1-flash",
+        reasoning_effort="low",
+    )
+    params = chat_params(
+        endpoint,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=32,
+        logprobs=False,
+        reasoning_effort="low",
+    )
+    assert params["reasoning_effort"] == "low"
+
+
+def test_chat_params_glm_none_falls_back_to_low():
+    endpoint = ModelEndpoint(
+        name="glm53_flash",
+        model="ZHIPU/GLM-5.3-Flash",
+        reasoning_effort="low",
+    )
+    params = chat_params(
+        endpoint,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=32,
+        logprobs=False,
+        reasoning_effort="none",
+    )
+    assert params["reasoning_effort"] == "low"
+
+
+def test_chat_params_glm_endpoint_none_falls_back_to_low():
+    endpoint = ModelEndpoint(
+        name="glm",
+        model="glm-5.3-flash",
+        reasoning_effort="none",
+    )
+    params = chat_params(
+        endpoint,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=32,
+        logprobs=False,
+    )
+    assert params["reasoning_effort"] == "low"
+
+
+def test_chat_params_glm_keeps_explicit_low():
+    endpoint = ModelEndpoint(
+        name="glm53_flash",
+        model="zhipu/glm-5.3-flash",
+        reasoning_effort="low",
+    )
+    params = chat_params(
+        endpoint,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=32,
+        logprobs=False,
+        reasoning_effort="low",
+    )
+    assert params["reasoning_effort"] == "low"
+
+
 def test_chat_params_ignore_override_when_endpoint_effort_is_unset():
     endpoint = ModelEndpoint(name="gpt", model="gpt-4.1-mini", reasoning_effort=None)
     params = chat_params(
@@ -106,6 +206,54 @@ def test_disk_cache_key_uses_effective_reasoning_effort():
     )
     assert unsupported_default_key == unsupported_override_key
 
+    minimax = DiskCacheClient(
+        None,
+        cache_config,
+        model="MiniMax/MiniMax-M3.1-Flash",
+        reasoning_effort="low",
+    )
+    minimax_low_key = minimax._key(
+        messages,
+        0.0,
+        32,
+        False,
+        CallRole.ANONYMOUS_JUDGE,
+        reasoning_effort="low",
+    )
+    minimax_none_key = minimax._key(
+        messages,
+        0.0,
+        32,
+        False,
+        CallRole.ANONYMOUS_JUDGE,
+        reasoning_effort="none",
+    )
+    assert minimax_none_key == minimax_low_key
+
+    glm = DiskCacheClient(
+        None,
+        cache_config,
+        model="ZHIPU/GLM-5.3-Flash",
+        reasoning_effort="low",
+    )
+    glm_low_key = glm._key(
+        messages,
+        0.0,
+        32,
+        False,
+        CallRole.ANONYMOUS_JUDGE,
+        reasoning_effort="low",
+    )
+    glm_none_key = glm._key(
+        messages,
+        0.0,
+        32,
+        False,
+        CallRole.ANONYMOUS_JUDGE,
+        reasoning_effort="none",
+    )
+    assert glm_none_key == glm_low_key
+
 
 def test_model_configs_set_low_effort_except_gpt41_mini():
     root = project_root()
@@ -130,6 +278,8 @@ def test_diverge_topo_method_config_reasoning_and_token_budgets():
         root / "configs/models/qwen3_open.yaml",
         root / "configs/datasets/math500.yaml",
     )
+    assert exp.method.max_rounds == 4
+    assert exp.method.divergence.locator_max_chars == 4000
     assert exp.method.control_reasoning_effort == "none"
     assert exp.method.control_max_tokens == 4096
     assert exp.method.judge_reasoning_effort == "low"

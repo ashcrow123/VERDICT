@@ -1336,3 +1336,146 @@ async def test_downstream_diverge_hint_maps_to_step_and_post_chain_in_continue_p
             "corrected step four multiplying by 3",
             "recomputed final conclusion",
         ]
+
+
+@pytest.mark.asyncio
+async def test_cross_round_unchanged_pair_reuses_caches_and_scores_once(prompts):
+    answers = _one_vs_three_answers()
+
+    def handler(messages, role, agent_id):
+        prompt = messages[-1]["content"]
+        if role == CallRole.INITIAL_ROLLOUT:
+            marker, answer = answers[int(agent_id)]
+            return solution(marker, answer)
+        if role == CallRole.DIVERGENCE_LOCATE:
+            return _step_locate_json(prompt)
+        if role == CallRole.ANONYMOUS_JUDGE:
+            return judge_json(prompt, "correct_step")
+        if role == CallRole.BREAKPOINT_CONTINUE:
+            marker, answer = answers[int(agent_id)]
+            return solution(marker, answer)
+        raise AssertionError(role)
+
+    client = MockLLMClient(handler)
+    protocol = make_protocol(
+        DivergeTopoProtocol,
+        client,
+        prompts,
+        method(
+            num_agents=4,
+            max_rounds=2,
+            max_tie_challenges=0,
+            rollout={"preserve_majority_anchor": True},
+        ),
+    )
+    scratch = EpisodeScratch()
+    ledger = TokenLedger()
+    sample = problem("42", "cross-round-cache-dedup")
+    token = _SCRATCH.set(scratch)
+    try:
+        r0 = await protocol.initial_sample(sample, ledger)
+        r1 = await protocol.evolve_round(sample, r0, 1, ledger)
+        r2 = await protocol.evolve_round(sample, r1.trajectories, 2, ledger)
+    finally:
+        _SCRATCH.reset(token)
+
+    assert not r1.early_stop
+    assert not r2.early_stop
+    assert roles(client).count(CallRole.DIVERGENCE_LOCATE) == 1
+    assert roles(client).count(CallRole.ANONYMOUS_JUDGE) == 2
+    assert len(scratch.scored_verdict_pairs) == 1
+    assert scratch.verdict_net_scores == {"42": 1.0, "7": -1.0}
+    assert scratch.direct_match_net == {"42|||7": 1.0, "7|||42": -1.0}
+
+
+@pytest.mark.asyncio
+async def test_empty_answer_short_circuits_and_stagnates_with_sentinel(prompts):
+    def handler(messages, role, agent_id):
+        del messages
+        if role == CallRole.INITIAL_ROLLOUT:
+            if int(agent_id) == 0:
+                return "[Step 1] valid derivation\n\\boxed{42}"
+            return "[Step 1] incomplete derivation without final box"
+        if role == CallRole.BREAKPOINT_CONTINUE:
+            if int(agent_id) == 0:
+                return "[Step 1] valid derivation\n\\boxed{42}"
+            return "[Step 1] still incomplete derivation without final box"
+        raise AssertionError(f"unexpected role {role}")
+
+    client = MockLLMClient(handler)
+    protocol = make_protocol(
+        DivergeTopoProtocol,
+        client,
+        prompts,
+        method(
+            num_agents=2,
+            max_rounds=4,
+            max_tie_challenges=1,
+            rollout={"preserve_majority_anchor": False},
+        ),
+    )
+    scratch = EpisodeScratch()
+    ledger = TokenLedger()
+    sample = problem("42", "empty-short-circuit")
+    token = _SCRATCH.set(scratch)
+    try:
+        r0 = await protocol.initial_sample(sample, ledger)
+        r1 = await protocol.evolve_round(sample, r0, 1, ledger)
+        r2 = await protocol.evolve_round(sample, r1.trajectories, 2, ledger)
+        r3 = await protocol.evolve_round(sample, r2.trajectories, 3, ledger)
+    finally:
+        _SCRATCH.reset(token)
+
+    assert roles(client).count(CallRole.DIVERGENCE_LOCATE) == 0
+    assert roles(client).count(CallRole.ANONYMOUS_JUDGE) == 0
+    assert r1.winner_answer == "42"
+    verdict = r1.snapshot["verdicts"][0]
+    assert verdict["outcome"] in {"U_WINS", "V_WINS"}
+    assert verdict["winner_matches_gold"] is True
+    assert verdict["loser_flaw"] == "empty final answer"
+    assert verdict["fault_location"] == "none"
+    assert scratch.stagnant_correction_pairs == {"42|||__EMPTY__": 2}
+    assert r3.early_stop is True
+    assert r3.stop_reason == "veto_stalemate"
+
+    # Double-sided empty answer returns TIE with 0 locate/judge calls.
+    both_empty_client = MockLLMClient(
+        lambda messages, role, agent_id: "[Step 1] no boxed answer"
+    )
+    both_empty_proto = make_protocol(
+        DivergeTopoProtocol,
+        both_empty_client,
+        prompts,
+        method(num_agents=2, max_rounds=1, max_tie_challenges=0),
+    )
+    from diverge_topo.components.divergence import DivergenceLocator
+    from diverge_topo.components.judge import AnonymousStepJudge
+    from diverge_topo.components.tournament import TournamentScheduler
+
+    g1 = OpinionGroup(1, "", (0,), 0, 0.0)
+    g2 = OpinionGroup(2, "", (1,), 1, 0.0)
+    t_map = {
+        0: Trajectory(0, 1, (ReasoningStep(1, "left"),), None, None),
+        1: Trajectory(1, 1, (ReasoningStep(1, "right"),), None, None),
+    }
+    scheduler = TournamentScheduler(
+        DivergenceLocator(
+            both_empty_client,
+            prompts,
+            truncate_downstream=True,
+            temperature=0.0,
+            max_tokens=128,
+        ),
+        AnonymousStepJudge(
+            both_empty_client,
+            prompts,
+            both_empty_proto.method.judge,
+            temperature=0.0,
+            max_tokens=128,
+        ),
+    )
+    record, _ = await scheduler._evaluate_pair("q", g1, g2, t_map)
+    assert record.verdict.outcome == "TIE"
+    assert record.verdict.reverse_choice == "SKIPPED"
+    assert both_empty_client.calls == []
+    assert both_empty_proto._stagnation_pair_key(EpisodeScratch(), g1, g2) == "__EMPTY__|||__EMPTY__"

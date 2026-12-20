@@ -15,6 +15,7 @@ from tests.helpers import judge_json, locate_json, make_protocol, method, proble
 from diverge_topo.components.judge import (
     AnonymousStepJudge,
     BlindContextError,
+    VerdictCache,
     assert_rendered_blind,
     combine_choices,
     original_diverge_step,
@@ -1241,7 +1242,7 @@ async def test_judge_once_downgrades_contradictory_and_empty_audits_but_preserve
             return payload
 
         client = MockLLMClient(handler)
-        return await _make_judge(
+        verdict = await _make_judge(
             client, prompts, symmetric_swap=symmetric_swap
         ).evaluate(
             "Which continuation is valid?",
@@ -1251,6 +1252,7 @@ async def test_judge_once_downgrades_contradictory_and_empty_audits_but_preserve
             raw_step_u=STEP_U,
             raw_step_v=STEP_V,
         )
+        return verdict, client
 
     # 1. Self-contradictory output: explicit fault_location="none" with no flaw/hint -> TIE.
     contradictory = json.dumps(
@@ -1262,7 +1264,7 @@ async def test_judge_once_downgrades_contradictory_and_empty_audits_but_preserve
             "choice": "A",
         }
     )
-    verdict_single = await run_single(contradictory, symmetric_swap=False)
+    verdict_single, _ = await run_single(contradictory, symmetric_swap=False)
     assert verdict_single.outcome == "TIE"
     assert verdict_single.forward_choice == "TIE"
     assert verdict_single.reverse_choice == "SKIPPED"
@@ -1270,14 +1272,15 @@ async def test_judge_once_downgrades_contradictory_and_empty_audits_but_preserve
     assert verdict_single.fault_location == "none"
     assert verdict_single.fault_step_hint == ""
 
-    verdict_swap = await run_single(contradictory, symmetric_swap=True)
+    verdict_swap, swap_client = await run_single(contradictory, symmetric_swap=True)
     assert verdict_swap.outcome == "TIE"
     assert verdict_swap.forward_choice == "TIE"
-    assert verdict_swap.reverse_choice == "TIE"
+    assert verdict_swap.reverse_choice == "SKIPPED"
+    assert len(swap_client.calls) == 1
 
     # 2. Completely empty audit -> TIE.
     empty_audit = json.dumps({"choice": "A"})
-    verdict_empty = await run_single(empty_audit, symmetric_swap=False)
+    verdict_empty, _ = await run_single(empty_audit, symmetric_swap=False)
     assert verdict_empty.outcome == "TIE"
     assert verdict_empty.forward_choice == "TIE"
     assert verdict_empty.loser_flaw == ""
@@ -1294,7 +1297,7 @@ async def test_judge_once_downgrades_contradictory_and_empty_audits_but_preserve
             "choice": "A",
         }
     )
-    verdict_flaw = await run_single(with_flaw, symmetric_swap=False)
+    verdict_flaw, _ = await run_single(with_flaw, symmetric_swap=False)
     assert verdict_flaw.outcome == "U_WINS"
     assert verdict_flaw.forward_choice == "A"
     assert verdict_flaw.winner_group == group_u.group_id
@@ -1303,7 +1306,112 @@ async def test_judge_once_downgrades_contradictory_and_empty_audits_but_preserve
 
     # 4. Minimal mock with rationale and no fault_location key -> preserved U_WINS.
     minimal = json.dumps({"choice": "A", "rationale": "picked A"})
-    verdict_minimal = await run_single(minimal, symmetric_swap=False)
+    verdict_minimal, _ = await run_single(minimal, symmetric_swap=False)
     assert verdict_minimal.outcome == "U_WINS"
     assert verdict_minimal.forward_choice == "A"
     assert verdict_minimal.winner_group == group_u.group_id
+
+
+@pytest.mark.asyncio
+async def test_evaluate_swap_short_circuits_on_forward_tie(prompts):
+    group_u, group_v = _pair(1, 3)
+
+    def forward_tie_only(messages, role, agent_id):
+        del messages, role, agent_id
+        return json.dumps(
+            {
+                "choice": "TIE",
+                "rationale": "",
+                "loser_flaw": "should be cleared",
+                "fault_location": "crux_step",
+                "fault_step_hint": "[Diverge 1]",
+            }
+        )
+
+    client = _set_endpoints(MockLLMClient(forward_tie_only), 2)
+    verdict = await _make_judge(client, prompts).evaluate(
+        "Which continuation is valid?",
+        _claim_crux(),
+        group_u,
+        group_v,
+        raw_step_u=STEP_U,
+        raw_step_v=STEP_V,
+    )
+    assert len(_judge_calls(client)) == 1
+    assert verdict.outcome == "TIE"
+    assert verdict.winner_group is None
+    assert verdict.forward_choice == "TIE"
+    assert verdict.reverse_choice == "SKIPPED"
+    assert verdict.rationale == "forward tie short-circuit"
+    assert verdict.loser_flaw == ""
+    assert verdict.fault_location == "none"
+    assert verdict.fault_step_hint == ""
+
+
+def test_verdict_cache_direct_reverse_tie_and_roundtrip():
+    backing: dict[str, dict] = {}
+    cache = VerdictCache(backing)
+    group_u, group_v = _pair(0, 1)
+    verdict = JudgeVerdict(
+        outcome="U_WINS",
+        winner_group=group_u.group_id,
+        rationale="u is cleaner",
+        forward_choice="A",
+        reverse_choice="B",
+        u_forward_choice="A",
+        u_reverse_choice="B",
+        v_forward_choice="B",
+        v_reverse_choice="A",
+        score_u=3,
+        score_v=0,
+        third_party_agent_id=3,
+        third_party_forward_choice="A",
+        third_party_reverse_choice="B",
+        loser_flaw="v dropped sign",
+        fault_location="downstream",
+        fault_step_hint="[Diverge 2]",
+    )
+    cache.put_by_fingerprints("hu", "hv", verdict)
+    assert len(cache) == 1
+
+    restored = VerdictCache(json.loads(json.dumps(backing)))
+    direct = restored.get_by_fingerprints("hu", "hv", group_u, group_v)
+    assert direct is not None
+    assert direct.outcome == "U_WINS"
+    assert direct.winner_group == group_u.group_id
+    assert direct.forward_choice == "A"
+    assert direct.reverse_choice == "B"
+    assert direct.u_forward_choice == "A"
+    assert direct.v_forward_choice == "B"
+    assert direct.score_u == 3
+    assert direct.score_v == 0
+    assert direct.third_party_forward_choice == "A"
+    assert direct.third_party_reverse_choice == "B"
+
+    swapped = restored.get_by_fingerprints("hv", "hu", group_v, group_u)
+    assert swapped is not None
+    assert swapped.outcome == "V_WINS"
+    assert swapped.winner_group == group_u.group_id
+    assert swapped.forward_choice == "B"
+    assert swapped.reverse_choice == "A"
+    assert swapped.u_forward_choice == "B"
+    assert swapped.u_reverse_choice == "A"
+    assert swapped.v_forward_choice == "A"
+    assert swapped.v_reverse_choice == "B"
+    assert swapped.score_u == 0
+    assert swapped.score_v == 3
+    assert swapped.third_party_agent_id == 3
+    assert swapped.third_party_forward_choice == "B"
+    assert swapped.third_party_reverse_choice == "A"
+    assert swapped.loser_flaw == "v dropped sign"
+    assert swapped.fault_location == "downstream"
+    assert swapped.fault_step_hint == "[Diverge 2]"
+
+    tie_verdict = JudgeVerdict("TIE", None, "tie", "TIE", "SKIPPED", fault_location="none")
+    restored.put_by_fingerprints("t1", "t2", tie_verdict)
+    tie_rev = restored.get_by_fingerprints("t2", "t1", group_u, group_v)
+    assert tie_rev is not None
+    assert tie_rev.outcome == "TIE"
+    assert tie_rev.winner_group is None
+    assert tie_rev.forward_choice == "SKIPPED"
+    assert tie_rev.reverse_choice == "TIE"

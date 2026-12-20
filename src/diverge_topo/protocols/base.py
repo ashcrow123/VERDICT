@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import math
@@ -57,6 +58,9 @@ class EpisodeScratch:
     tie_challenge_rounds: int = 0
     last_tie_signature: str = ""
     stagnant_correction_pairs: dict[str, int] = field(default_factory=dict)
+    crux_cache: dict[str, dict] = field(default_factory=dict)
+    verdict_cache: dict[str, dict] = field(default_factory=dict)
+    scored_verdict_pairs: set[str] = field(default_factory=set)
 
 
 def scratch_to_dict(scratch: EpisodeScratch) -> dict:
@@ -87,6 +91,9 @@ def scratch_to_dict(scratch: EpisodeScratch) -> dict:
             str(key): int(value)
             for key, value in scratch.stagnant_correction_pairs.items()
         },
+        "crux_cache": {str(k): copy.deepcopy(v) for k, v in scratch.crux_cache.items()},
+        "verdict_cache": {str(k): copy.deepcopy(v) for k, v in scratch.verdict_cache.items()},
+        "scored_verdict_pairs": sorted(str(k) for k in scratch.scored_verdict_pairs),
     }
 
 
@@ -125,6 +132,17 @@ def scratch_from_dict(data: dict | None) -> EpisodeScratch:
             str(key): int(value)
             for key, value in (raw.get("stagnant_correction_pairs") or {}).items()
         },
+        crux_cache={
+            str(k): copy.deepcopy(v)
+            for k, v in (raw.get("crux_cache") or {}).items()
+            if isinstance(v, dict)
+        },
+        verdict_cache={
+            str(k): copy.deepcopy(v)
+            for k, v in (raw.get("verdict_cache") or {}).items()
+            if isinstance(v, dict)
+        },
+        scored_verdict_pairs={str(k) for k in (raw.get("scored_verdict_pairs") or [])},
     )
 
 
@@ -609,6 +627,39 @@ class CollaborationProtocol(ABC):
         ]
         if len(majority) == 1:
             return pack("evolved_majority", False, majority[0])
+
+        if len(candidates) == 1:
+            return pack("majority_fallback", False, candidates[0])
+
+        net_by_group = {
+            group.group_id: float(logged[index]["verdict_net_score"])
+            for index, group in enumerate(groups)
+        }
+        dedup_scores = {group.group_id: net_by_group[group.group_id] for group in candidates}
+
+        best_size = max(len(g.member_ids) for g in candidates)
+        size_contenders = [g for g in candidates if len(g.member_ids) == best_size]
+        if len(size_contenders) == 1:
+            plurality = size_contenders[0]
+            plurality_score = dedup_scores[plurality.group_id]
+            overturned = any(
+                dedup_scores[other.group_id] - plurality_score >= 2.0 - 1e-12
+                for other in candidates
+                if other.group_id != plurality.group_id
+            )
+            if not overturned:
+                return pack("plurality_protected", False, plurality)
+
+        has_dedup_score = any(not _weights_tied(score, 0.0) for score in dedup_scores.values())
+        if has_dedup_score:
+            best_dedup = max(dedup_scores.values())
+            dedup_contenders = [
+                group
+                for group in candidates
+                if _weights_tied(dedup_scores[group.group_id], best_dedup)
+            ]
+            if len(dedup_contenders) == 1:
+                return pack("dedup_verdict_ledger", False, dedup_contenders[0])
 
         answer_keys = {
             answer: 0.0

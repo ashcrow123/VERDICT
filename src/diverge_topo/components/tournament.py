@@ -5,8 +5,12 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from diverge_topo.components.divergence import DivergenceLocator
-from diverge_topo.components.judge import AnonymousStepJudge, original_diverge_step
+from diverge_topo.components.divergence import (
+    DivergenceLocator,
+    lexical_divergence,
+    trajectory_fingerprint,
+)
+from diverge_topo.components.judge import AnonymousStepJudge, VerdictCache, original_diverge_step
 from diverge_topo.domain.models import DivergenceCrux, JudgeVerdict, OpinionGroup, Trajectory
 from diverge_topo.domain.topology import DirectedEdge, DirectedGraph
 
@@ -79,6 +83,26 @@ def _champion_directly_beat(match: MatchRecord, champion_id: int) -> bool:
     return False
 
 
+def _fallback_crux(
+    group_u: OpinionGroup,
+    group_v: OpinionGroup,
+    left: Trajectory | None,
+    right: Trajectory | None,
+) -> DivergenceCrux:
+    if left is not None and right is not None:
+        return lexical_divergence(group_u, group_v, left, right)
+    return DivergenceCrux(
+        group_u=group_u.group_id,
+        group_v=group_v.group_id,
+        consensus_prefix=(),
+        u_diverge_step_idx=1,
+        v_diverge_step_idx=1,
+        step_u_crux="",
+        step_v_crux="",
+        divergence_category="lexical_fallback",
+    )
+
+
 class TournamentScheduler:
     def __init__(
         self,
@@ -89,6 +113,7 @@ class TournamentScheduler:
         seed: int = 0,
         round_idx: int = 1,
         all_agent_ids: tuple[int, ...] = (),
+        verdict_cache: VerdictCache | None = None,
     ) -> None:
         self.locator = locator
         self.judge = judge
@@ -96,6 +121,7 @@ class TournamentScheduler:
         self.seed = seed
         self.round_idx = round_idx
         self.all_agent_ids = all_agent_ids
+        self.verdict_cache = verdict_cache
         if hasattr(locator, "all_agent_ids"):
             locator.all_agent_ids = all_agent_ids
         if hasattr(locator, "round_idx"):
@@ -148,6 +174,76 @@ class TournamentScheduler:
         challenger: OpinionGroup,
         trajectories: dict[int, Trajectory],
     ) -> tuple[MatchRecord, frozenset[int]]:
+        pair_key = frozenset({champion.group_id, challenger.group_id})
+        left_traj = trajectories.get(champion.representative_id)
+        right_traj = trajectories.get(challenger.representative_id)
+        champ_empty = not (champion.canonical_answer or "").strip()
+        chall_empty = not (challenger.canonical_answer or "").strip()
+        if champ_empty or chall_empty:
+            crux = _fallback_crux(champion, challenger, left_traj, right_traj)
+            if champ_empty and chall_empty:
+                verdict = JudgeVerdict(
+                    "TIE",
+                    None,
+                    "both candidates have empty final answer",
+                    "TIE",
+                    "SKIPPED",
+                    loser_flaw="",
+                    fault_location="none",
+                    fault_step_hint="",
+                )
+            elif champ_empty:
+                verdict = JudgeVerdict(
+                    "V_WINS",
+                    challenger.group_id,
+                    "empty final answer short-circuit",
+                    "B",
+                    "SKIPPED",
+                    loser_flaw="empty final answer",
+                    fault_location="none",
+                    fault_step_hint="",
+                )
+            else:
+                verdict = JudgeVerdict(
+                    "U_WINS",
+                    champion.group_id,
+                    "empty final answer short-circuit",
+                    "A",
+                    "SKIPPED",
+                    loser_flaw="empty final answer",
+                    fault_location="none",
+                    fault_step_hint="",
+                )
+            return MatchRecord(champion.group_id, challenger.group_id, verdict, crux), pair_key
+
+        hu: str | None = None
+        hv: str | None = None
+        if left_traj is not None and right_traj is not None:
+            hu = trajectory_fingerprint(left_traj)
+            hv = trajectory_fingerprint(right_traj)
+            if self.verdict_cache is not None:
+                cached_verdict = self.verdict_cache.get_by_fingerprints(
+                    hu, hv, champion, challenger
+                )
+                if cached_verdict is not None:
+                    locator_cache = getattr(self.locator, "cache", None)
+                    crux = None
+                    if locator_cache is not None:
+                        if hasattr(locator_cache, "get_by_fingerprints"):
+                            crux = locator_cache.get_by_fingerprints(
+                                hu, hv, champion.group_id, challenger.group_id
+                            )
+                        if crux is None and hasattr(locator_cache, "get"):
+                            crux = locator_cache.get(champion.group_id, challenger.group_id)
+                        if crux is not None and hasattr(locator_cache, "put"):
+                            locator_cache.put(crux)
+                    if crux is None:
+                        crux = _fallback_crux(champion, challenger, left_traj, right_traj)
+                    return (
+                        MatchRecord(champion.group_id, challenger.group_id, cached_verdict, crux),
+                        pair_key,
+                    )
+
         crux = await self.locator.find(question, champion, challenger, trajectories)
         raw_u, raw_v = self._judge_inputs(crux, champion, challenger, trajectories)
         verdict = await self.judge.evaluate(
@@ -161,7 +257,8 @@ class TournamentScheduler:
             all_agent_ids=self.all_agent_ids,
             seed=self.seed,
         )
-        pair_key = frozenset({champion.group_id, challenger.group_id})
+        if self.verdict_cache is not None and hu is not None and hv is not None:
+            self.verdict_cache.put_by_fingerprints(hu, hv, verdict)
         return MatchRecord(champion.group_id, challenger.group_id, verdict, crux), pair_key
 
     async def run(
@@ -218,7 +315,8 @@ class TournamentScheduler:
             if not _champion_directly_beat(match, champion.group_id):
                 continue
             verified_defeated.append(loser)
-            await self.locator.find(question, champion, loser, trajectories)
+            if match.crux is None:
+                await self.locator.find(question, champion, loser, trajectories)
             for member_id in loser.member_ids:
                 edge = DirectedEdge(
                     source=champion.representative_id,

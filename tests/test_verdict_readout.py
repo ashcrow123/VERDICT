@@ -140,7 +140,7 @@ def test_direct_match_uses_only_current_candidates(prompts):
         protocol,
         trajectories,
         EpisodeScratch(
-            verdict_net_scores={"A": 100.0, "B": 0.0, "C": -100.0},
+            verdict_net_scores={"A": 0.0, "B": 0.0, "C": -100.0},
             direct_match_net={
                 "A|||B": -1.0,
                 "B|||A": 1.0,
@@ -191,3 +191,68 @@ def test_two_versus_two_uses_structure_then_seed(prompts):
         assert decision.answer == expected.canonical_answer
         seen[decision.answer] = problem_id
     assert set(seen) == {"1", "7"}
+
+
+def test_unique_plurality_protected_unless_opponent_leads_by_two(prompts):
+    protocol = _protocol(prompts)
+    trajectories = [
+        _traj(0, "A", "a-1"),
+        _traj(1, "A", "a-2"),
+        _traj(2, "B", "b-1"),
+        _traj(3, "C", "c-1"),
+    ]
+    protocol.group_answers = lambda trajectories, enabled=True: [
+        OpinionGroup(1, "A", (0, 1), 0, 0.0),
+        OpinionGroup(2, "B", (2,), 2, 0.0),
+        OpinionGroup(3, "C", (3,), 3, 0.0),
+    ]
+
+    protected = _read(
+        protocol,
+        trajectories,
+        EpisodeScratch(verdict_net_scores={"A": 0.0, "B": 1.0, "C": -1.0}),
+        "tie",
+        "plurality-hold",
+    )
+    assert protected.answer == "A"
+    assert protected.readout["mode"] == "plurality_protected"
+    assert protected.readout["tied"] is False
+
+    overturned = _read(
+        protocol,
+        trajectories,
+        EpisodeScratch(verdict_net_scores={"A": -1.0, "B": 1.0, "C": 0.0}),
+        "tie",
+        "plurality-overturn",
+    )
+    assert overturned.answer == "B"
+    assert overturned.readout["mode"] == "dedup_verdict_ledger"
+    assert overturned.readout["tied"] is False
+
+
+def test_tie_prefers_dedup_verdict_net_before_direct_match(prompts):
+    protocol = _protocol(prompts)
+    trajectories = [
+        _traj(0, "A", "a-1"),
+        _traj(1, "A", "a-2"),
+        _traj(2, "B", "b-1"),
+        _traj(3, "B", "b-2"),
+    ]
+    protocol.group_answers = lambda trajectories, enabled=True: [
+        OpinionGroup(1, "A", (0, 1), 0, 0.0),
+        OpinionGroup(2, "B", (2, 3), 2, 0.0),
+    ]
+
+    dedup_win = _read(
+        protocol,
+        trajectories,
+        EpisodeScratch(
+            verdict_net_scores={"A": 0.0, "B": -1.0},
+            direct_match_net={"A|||B": -2.0, "B|||A": 2.0},
+        ),
+        "tie",
+        "dedup-before-direct",
+    )
+    assert dedup_win.answer == "A"
+    assert dedup_win.readout["mode"] == "dedup_verdict_ledger"
+    assert dedup_win.readout["tied"] is False

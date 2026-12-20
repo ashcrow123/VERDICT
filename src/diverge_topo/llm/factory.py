@@ -15,12 +15,12 @@ def build_llm(config: ExperimentConfig) -> LLMRouter:
         client = OpenAICompatClient(endpoint, timeout=config.model.timeout or config.runtime.request_timeout)
         client = RateLimitedClient(client, semaphore_limit)
         client = RetryingClient(client, config.runtime.retry)
-        client = TelemetryClient(client)
         client = DiskCacheClient(
             client,
             config.runtime.cache,
             model=endpoint.model,
             reasoning_effort=endpoint.reasoning_effort,
         )
+        client = TelemetryClient(client)
         clients.append(client)
     return LLMRouter(clients, endpoints)
