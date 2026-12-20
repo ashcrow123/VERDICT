@@ -119,7 +119,7 @@ class GroupingConfig(_Strict):
 
 class DivergenceConfig(_Strict):
     truncate_downstream: bool = True
-    locator_max_chars: int = Field(default=4000, ge=500)
+    locator_max_chars: int = Field(default=10000, ge=500)
 
 
 class JudgeConfigModel(_Strict):

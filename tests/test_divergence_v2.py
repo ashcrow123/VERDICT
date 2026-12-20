@@ -236,10 +236,11 @@ async def test_crux_cache_fingerprint_backing_survives_empty_cache_and_swaps(pro
 
 
 @pytest.mark.asyncio
-async def test_format_for_locator_defaults_to_4000_and_locator_forwards_max_input_chars(prompts):
-    long_traj = _trajectory(0, ["x" * 6000])
+async def test_format_for_locator_defaults_to_10000_and_locator_forwards_max_input_chars(prompts):
+    long_traj = _trajectory(0, ["x" * 12000])
     rendered_default = _format_for_locator(long_traj)
-    assert len(rendered_default) <= 4000
+    assert len(rendered_default) <= 10000
+    assert "..." in rendered_default
 
     llm = MockLLMClient(lambda messages, role, agent_id: "{}")
     locator = _locator(prompts, llm, max_input_chars=1200)

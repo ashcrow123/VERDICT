@@ -16,7 +16,7 @@ grouping:
   rep_selector: embedding_structure
 divergence:
   truncate_downstream: true
-  locator_max_chars: 4000
+  locator_max_chars: 10000
 judge:
   stateless_context: true
   blind_group_size: true

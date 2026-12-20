@@ -279,7 +279,7 @@ def test_diverge_topo_method_config_reasoning_and_token_budgets():
         root / "configs/datasets/math500.yaml",
     )
     assert exp.method.max_rounds == 4
-    assert exp.method.divergence.locator_max_chars == 4000
+    assert exp.method.divergence.locator_max_chars == 10000
     assert exp.method.control_reasoning_effort == "none"
     assert exp.method.control_max_tokens == 4096
     assert exp.method.judge_reasoning_effort == "low"

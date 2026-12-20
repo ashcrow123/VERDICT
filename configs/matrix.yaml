@@ -3,8 +3,8 @@ limit: null
 models:
   - configs/models/qwen38_flash.yaml
 datasets:
-  # - configs/datasets/smallmath.yaml
   - configs/datasets/omni_math_rule.yaml
+  - configs/datasets/smallmath.yaml
 methods:
   # - configs/methods/cot_single.yaml
   # - configs/methods/mad_full.yaml

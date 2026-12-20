@@ -88,7 +88,7 @@ def _truncate_locator_step(text: str, limit: int) -> str:
     return f"{text[:head_size]}{marker}{text[-tail_size:] if tail_size else ''}"
 
 
-def _format_for_locator(trajectory: Trajectory, max_total_chars: int = 4000) -> str:
+def _format_for_locator(trajectory: Trajectory, max_total_chars: int = 10000) -> str:
     """生成带步号、去答案且对每一步均匀压缩的定位器输入。"""
 
     if trajectory.steps:
@@ -275,7 +275,7 @@ class DivergenceLocator:
         all_agent_ids: tuple[int, ...] = (),
         round_idx: int = 1,
         reasoning_effort: str | None = None,
-        max_input_chars: int = 4000,
+        max_input_chars: int = 10000,
     ) -> None:
         self.llm = llm
         self.prompts = prompts
