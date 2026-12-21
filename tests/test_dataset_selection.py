@@ -128,10 +128,11 @@ def test_new_benchmarks_load_their_hundred_item_slices():
 
     small = load_experiment(base, method, model, root / "configs/datasets/smallmath.yaml")
     small_rows = load_dataset(small.dataset)
-    assert small.dataset.levels == [6]
+    assert small.dataset.levels == [1, 2, 3, 4, 5, 6]
+    assert small.dataset.sample_seed == 529
     assert small.dataset.sample_size == 100
     assert len(small_rows) == 100
-    assert {row.metadata["level"] for row in small_rows} == {6}
+    assert {row.metadata["level"] for row in small_rows} == {1, 2, 3, 4, 5, 6}
 
     omni = load_experiment(base, method, model, root / "configs/datasets/omni_math_rule.yaml")
     omni_rows = load_dataset(omni.dataset)

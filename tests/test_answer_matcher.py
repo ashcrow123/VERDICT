@@ -94,6 +94,7 @@ def test_smallmath_integers_reject_off_by_one_and_percent_scale():
         value = int(answer)
         assert matcher.equivalent(answer, answer)
         assert matcher.equivalent(answer, str(value + 1)) is False
-        assert matcher.equivalent(answer, str(value * 100)) is False
+        if value != 0:
+            assert matcher.equivalent(answer, str(value * 100)) is False
         seen += 1
     assert seen == 100

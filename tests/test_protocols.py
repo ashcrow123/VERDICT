@@ -324,6 +324,7 @@ async def test_control_calls_use_control_reasoning_effort_only(prompts):
             role,
             agent_id=None,
             reasoning_effort=None,
+            thinking_budget=None,
         ):
             self.calls.append(
                 {
@@ -331,6 +332,7 @@ async def test_control_calls_use_control_reasoning_effort_only(prompts):
                     "agent_id": agent_id,
                     "max_tokens": max_tokens,
                     "reasoning_effort": reasoning_effort,
+                    "thinking_budget": thinking_budget,
                 }
             )
             return await self.inner.complete(
@@ -341,6 +343,7 @@ async def test_control_calls_use_control_reasoning_effort_only(prompts):
                 role=role,
                 agent_id=agent_id,
                 reasoning_effort=reasoning_effort,
+                thinking_budget=thinking_budget,
             )
 
     client = scripted(
@@ -353,7 +356,7 @@ async def test_control_calls_use_control_reasoning_effort_only(prompts):
         DivergeTopoProtocol,
         recorder,
         prompts,
-        method(num_agents=3, max_rounds=1),
+        method(num_agents=3, max_rounds=1, judge_thinking_budget=4096),
         max_tokens=128000,
     ).run(problem("42", "control-effort"))
 
@@ -362,7 +365,9 @@ async def test_control_calls_use_control_reasoning_effort_only(prompts):
     ]
     assert locate_calls
     assert all(
-        call["reasoning_effort"] == "none" and call["max_tokens"] == 4096
+        call["reasoning_effort"] == "none"
+        and call["max_tokens"] == 4096
+        and call["thinking_budget"] is None
         for call in locate_calls
     )
 
@@ -371,7 +376,9 @@ async def test_control_calls_use_control_reasoning_effort_only(prompts):
     ]
     assert judge_calls
     assert all(
-        call["reasoning_effort"] == "low" and call["max_tokens"] == 32768
+        call["reasoning_effort"] == "low"
+        and call["max_tokens"] == 32768
+        and call["thinking_budget"] == 4096
         for call in judge_calls
     )
 
@@ -379,7 +386,10 @@ async def test_control_calls_use_control_reasoning_effort_only(prompts):
         call for call in recorder.calls if call["role"] == CallRole.INITIAL_ROLLOUT
     ]
     assert initial_calls
-    assert all(call["reasoning_effort"] is None for call in initial_calls)
+    assert all(
+        call["reasoning_effort"] is None and call["thinking_budget"] is None
+        for call in initial_calls
+    )
 
 
 @pytest.mark.asyncio

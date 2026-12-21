@@ -30,5 +30,6 @@ class AsyncLLMClient(Protocol):
         role: CallRole,
         agent_id: int | None = None,
         reasoning_effort: str | None = None,
+        thinking_budget: int | None = None,
     ) -> LLMResponse:
         """返回一次对话补全。"""

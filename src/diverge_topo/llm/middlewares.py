@@ -67,6 +67,7 @@ class RateLimitedClient:
         role,
         agent_id=None,
         reasoning_effort: str | None = None,
+        thinking_budget: int | None = None,
     ):
         async with self._sem:
             return await self.inner.complete(
@@ -77,6 +78,7 @@ class RateLimitedClient:
                 role=role,
                 agent_id=agent_id,
                 reasoning_effort=reasoning_effort,
+                thinking_budget=thinking_budget,
             )
 
 
@@ -96,6 +98,7 @@ class RetryingClient:
         role,
         agent_id=None,
         reasoning_effort: str | None = None,
+        thinking_budget: int | None = None,
     ):
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(max(1, self.retry.max_attempts)),
@@ -112,6 +115,7 @@ class RetryingClient:
                     role=role,
                     agent_id=agent_id,
                     reasoning_effort=reasoning_effort,
+                    thinking_budget=thinking_budget,
                 )
         raise RuntimeError("retry loop exited without a response")
 
@@ -130,6 +134,7 @@ class TelemetryClient:
         role,
         agent_id=None,
         reasoning_effort: str | None = None,
+        thinking_budget: int | None = None,
     ):
         response = await self.inner.complete(
             messages,
@@ -139,6 +144,7 @@ class TelemetryClient:
             role=role,
             agent_id=agent_id,
             reasoning_effort=reasoning_effort,
+            thinking_budget=thinking_budget,
         )
         ledger = current_ledger()
         if ledger is not None:
@@ -169,6 +175,7 @@ class DiskCacheClient:
         logprobs,
         role: CallRole,
         reasoning_effort: str | None = None,
+        thinking_budget: int | None = None,
     ) -> str:
         effective_reasoning_effort = self.reasoning_effort
         if reasoning_effort is not None and self.reasoning_effort is not None:
@@ -183,6 +190,8 @@ class DiskCacheClient:
             "role": role.value,
             "reasoning_effort": effective_reasoning_effort,
         }
+        if thinking_budget is not None and effective_reasoning_effort not in (None, "none"):
+            payload["thinking_budget"] = int(thinking_budget)
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -196,6 +205,7 @@ class DiskCacheClient:
         role,
         agent_id=None,
         reasoning_effort: str | None = None,
+        thinking_budget: int | None = None,
     ):
         use_cache = self.enabled and temperature == 0.0 and self.directory is not None
         path = None
@@ -208,6 +218,7 @@ class DiskCacheClient:
                     logprobs,
                     role,
                     reasoning_effort,
+                    thinking_budget,
                 )
             )
             data = read_json_object(path)
@@ -241,6 +252,7 @@ class DiskCacheClient:
             role=role,
             agent_id=agent_id,
             reasoning_effort=reasoning_effort,
+            thinking_budget=thinking_budget,
         )
         if use_cache and path is not None:
             atomic_write_json(
@@ -278,6 +290,7 @@ class LLMRouter:
         role,
         agent_id=None,
         reasoning_effort: str | None = None,
+        thinking_budget: int | None = None,
     ):
         index = 0 if agent_id is None else int(agent_id) % len(self.clients)
         endpoint = self.endpoints[index]
@@ -290,4 +303,5 @@ class LLMRouter:
             role=role,
             agent_id=agent_id,
             reasoning_effort=reasoning_effort,
+            thinking_budget=thinking_budget,
         )

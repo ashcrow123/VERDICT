@@ -286,6 +286,7 @@ class AnonymousStepJudge:
         temperature: float,
         max_tokens: int,
         reasoning_effort: str | None = None,
+        thinking_budget: int | None = None,
     ) -> None:
         self.llm = llm
         self.prompts = prompts
@@ -293,6 +294,7 @@ class AnonymousStepJudge:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.reasoning_effort = reasoning_effort
+        self.thinking_budget = thinking_budget
 
     def build_view(
         self,
@@ -669,15 +671,17 @@ class AnonymousStepJudge:
             messages.append({"role": "user", "content": history})
             messages.append({"role": "assistant", "content": "History noted."})
         messages.append({"role": "user", "content": rendered})
-        response = await self.llm.complete(
-            messages,
-            temperature=self.temperature,
-            max_tokens=self.max_tokens,
-            logprobs=False,
-            role=CallRole.ANONYMOUS_JUDGE,
-            agent_id=agent_id,
-            reasoning_effort=self.reasoning_effort,
-        )
+        complete_kwargs: dict = {
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "logprobs": False,
+            "role": CallRole.ANONYMOUS_JUDGE,
+            "agent_id": agent_id,
+            "reasoning_effort": self.reasoning_effort,
+        }
+        if self.thinking_budget is not None:
+            complete_kwargs["thinking_budget"] = self.thinking_budget
+        response = await self.llm.complete(messages, **complete_kwargs)
         choice = extract_choice(response.text) or "TIE"
         if choice not in {"A", "B", "TIE"}:
             choice = "TIE"

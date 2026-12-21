@@ -284,5 +284,59 @@ def test_diverge_topo_method_config_reasoning_and_token_budgets():
     assert exp.method.control_max_tokens == 4096
     assert exp.method.judge_reasoning_effort == "low"
     assert exp.method.judge_max_tokens == 32768
+    assert exp.method.judge_thinking_budget == 4096
     assert exp.method.max_tie_challenges == 2
     assert exp.method.challenge_chain_steps == 5
+
+
+def test_chat_params_thinking_budget_and_disk_cache_isolation(tmp_path):
+    qwen = ModelEndpoint(name="qwen", model="qwen3.7-flash", reasoning_effort="low")
+    params_budget = chat_params(
+        qwen,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=32768,
+        logprobs=False,
+        reasoning_effort="low",
+        thinking_budget=4096,
+    )
+    assert params_budget["reasoning_effort"] == "low"
+    assert params_budget["extra_body"] == {"thinking_budget": 4096}
+
+    params_none = chat_params(
+        qwen,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=4096,
+        logprobs=False,
+        reasoning_effort="none",
+        thinking_budget=4096,
+    )
+    assert params_none["reasoning_effort"] == "none"
+    assert "extra_body" not in params_none
+
+    gpt = ModelEndpoint(name="gpt", model="gpt-4.1-mini", reasoning_effort=None)
+    params_gpt = chat_params(
+        gpt,
+        [{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=4096,
+        logprobs=False,
+        reasoning_effort="low",
+        thinking_budget=4096,
+    )
+    assert "extra_body" not in params_gpt
+
+    cache_cfg = CacheConfig(enabled=True, directory=str(tmp_path))
+    cache = DiskCacheClient(None, cache_cfg, model="qwen3.7-flash", reasoning_effort="low")
+    msgs = [{"role": "user", "content": "check"}]
+    key_unbudgeted = cache._key(msgs, 0.0, 32768, False, CallRole.ANONYMOUS_JUDGE, reasoning_effort="low")
+    key_budgeted = cache._key(
+        msgs, 0.0, 32768, False, CallRole.ANONYMOUS_JUDGE, reasoning_effort="low", thinking_budget=4096
+    )
+    key_none_plain = cache._key(msgs, 0.0, 4096, False, CallRole.DIVERGENCE_LOCATE, reasoning_effort="none")
+    key_none_budget = cache._key(
+        msgs, 0.0, 4096, False, CallRole.DIVERGENCE_LOCATE, reasoning_effort="none", thinking_budget=4096
+    )
+    assert key_unbudgeted != key_budgeted
+    assert key_none_plain == key_none_budget

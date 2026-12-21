@@ -81,9 +81,9 @@ def prepare_smallmath() -> None:
         name="smallmath",
         path=str(full_path.relative_to(ROOT)),
         matcher="math_sympy",
-        levels=[6],
+        levels=[1, 2, 3, 4, 5, 6],
         sample_size=100,
-        sample_seed=42,
+        sample_seed=529,
     )
     _dump_selected(config, BENCH / "smallmath.jsonl", ("level",))
 

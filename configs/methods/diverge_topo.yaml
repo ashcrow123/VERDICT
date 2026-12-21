@@ -8,6 +8,7 @@ control_reasoning_effort: none
 control_max_tokens: 4096
 judge_reasoning_effort: low
 judge_max_tokens: 32768
+judge_thinking_budget: 4096
 max_tie_challenges: 2
 challenge_chain_steps: 5
 final_readout: verdict_then_majority

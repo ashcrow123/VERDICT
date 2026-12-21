@@ -35,6 +35,7 @@ class MockLLMClient:
         role: CallRole,
         agent_id: int | None = None,
         reasoning_effort: str | None = None,
+        thinking_budget: int | None = None,
     ) -> LLMResponse:
         self.calls.append(
             {
@@ -44,6 +45,7 @@ class MockLLMClient:
                 "agent_id": agent_id,
                 "logprobs": logprobs,
                 "reasoning_effort": reasoning_effort,
+                "thinking_budget": thinking_budget,
             }
         )
         text = self.handler(messages, role, agent_id)

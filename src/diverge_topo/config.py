@@ -151,6 +151,7 @@ class MethodConfig(_Strict):
     control_max_tokens: int = 4096
     judge_reasoning_effort: ReasoningEffort | None = "low"
     judge_max_tokens: int = 32768
+    judge_thinking_budget: int | None = Field(default=None, ge=1)
     max_tie_challenges: int = 2
     challenge_chain_steps: int = 5
     final_readout: Literal[

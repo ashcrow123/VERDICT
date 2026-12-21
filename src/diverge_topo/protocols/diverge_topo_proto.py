@@ -367,6 +367,7 @@ class DivergeTopoProtocol(CollaborationProtocol):
             temperature=self.method.judge_temperature,
             max_tokens=judge_max_tokens,
             reasoning_effort=self.method.judge_reasoning_effort,
+            thinking_budget=self.method.judge_thinking_budget,
         )
         verdict_cache = (
             VerdictCache(scratch.verdict_cache)
