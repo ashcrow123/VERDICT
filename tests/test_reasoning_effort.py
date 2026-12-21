@@ -284,7 +284,7 @@ def test_diverge_topo_method_config_reasoning_and_token_budgets():
     assert exp.method.control_max_tokens == 4096
     assert exp.method.judge_reasoning_effort == "low"
     assert exp.method.judge_max_tokens == 32768
-    assert exp.method.judge_thinking_budget == 4096
+    assert exp.method.judge_thinking_budget is None
     assert exp.method.max_tie_challenges == 2
     assert exp.method.challenge_chain_steps == 5
 
