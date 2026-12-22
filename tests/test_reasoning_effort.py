@@ -278,7 +278,7 @@ def test_diverge_topo_method_config_reasoning_and_token_budgets():
         root / "configs/models/qwen3_open.yaml",
         root / "configs/datasets/math500.yaml",
     )
-    assert exp.method.max_rounds == 4
+    assert exp.method.max_rounds == 3
     assert exp.method.divergence.locator_max_chars == 10000
     assert exp.method.control_reasoning_effort == "none"
     assert exp.method.control_max_tokens == 4096

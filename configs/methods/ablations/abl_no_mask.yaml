@@ -1,15 +1,29 @@
 method_name: diverge_topo
 ablation: no_mask
 num_agents: 4
-max_rounds: 5
+max_rounds: 3
 rollout_temperature: 0.7
+locate_temperature: 0.0
+judge_temperature: 0.0
 control_reasoning_effort: none
 control_max_tokens: 4096
-max_tie_challenges: 1
+judge_reasoning_effort: low
+judge_max_tokens: 32768
+max_tie_challenges: 2
+challenge_chain_steps: 5
 final_readout: verdict_then_majority
 grouping:
   enabled: true
   rep_selector: embedding_structure
+divergence:
+  truncate_downstream: true
+  locator_max_chars: 10000
+judge:
+  stateless_context: true
+  blind_group_size: true
+  blind_final_answer: true
+  symmetric_swap: true
 rollout:
   mask_winner_suffix_and_answer: false
+  enable_contradiction_rollback: true
   preserve_majority_anchor: true

@@ -193,7 +193,7 @@ def test_two_versus_two_uses_structure_then_seed(prompts):
     assert set(seen) == {"1", "7"}
 
 
-def test_unique_plurality_protected_unless_opponent_leads_by_two(prompts):
+def test_unique_plurality_protected_unless_opponent_has_strong_lead(prompts):
     protocol = _protocol(prompts)
     trajectories = [
         _traj(0, "A", "a-1"),
@@ -207,27 +207,24 @@ def test_unique_plurality_protected_unless_opponent_leads_by_two(prompts):
         OpinionGroup(3, "C", (3,), 3, 0.0),
     ]
 
-    protected = _read(
-        protocol,
-        trajectories,
-        EpisodeScratch(verdict_net_scores={"A": 0.0, "B": 1.0, "C": -1.0}),
-        "tie",
-        "plurality-hold",
-    )
-    assert protected.answer == "A"
-    assert protected.readout["mode"] == "plurality_protected"
-    assert protected.readout["tied"] is False
-
-    overturned = _read(
-        protocol,
-        trajectories,
-        EpisodeScratch(verdict_net_scores={"A": -1.0, "B": 1.0, "C": 0.0}),
-        "tie",
-        "plurality-overturn",
-    )
-    assert overturned.answer == "B"
-    assert overturned.readout["mode"] == "dedup_verdict_ledger"
-    assert overturned.readout["tied"] is False
+    scenarios = [
+        ({"A": 0.0, "B": 1.0, "C": -1.0}, "A", "plurality_protected"),
+        ({"A": -1.0, "B": 1.0, "C": 0.0}, "A", "plurality_protected"),
+        ({"A": -2.0, "B": 1.0, "C": 0.0}, "A", "plurality_protected"),
+        ({"A": 1.0, "B": 3.0, "C": -2.0}, "A", "plurality_protected"),
+        ({"A": -1.0, "B": 2.0, "C": 0.0}, "B", "dedup_verdict_ledger"),
+    ]
+    for i, (scores, answer, mode) in enumerate(scenarios):
+        result = _read(
+            protocol,
+            trajectories,
+            EpisodeScratch(verdict_net_scores=scores),
+            "tie",
+            f"plurality-scenario-{i}",
+        )
+        assert result.answer == answer, scores
+        assert result.readout["mode"] == mode, scores
+        assert result.readout["tied"] is False, scores
 
 
 def test_tie_prefers_dedup_verdict_net_before_direct_match(prompts):

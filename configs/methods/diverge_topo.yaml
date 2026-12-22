@@ -1,6 +1,6 @@
 method_name: diverge_topo
 num_agents: 4
-max_rounds: 4
+max_rounds: 3
 rollout_temperature: 0.7
 locate_temperature: 0.0
 judge_temperature: 0.0

@@ -643,7 +643,8 @@ class CollaborationProtocol(ABC):
             plurality = size_contenders[0]
             plurality_score = dedup_scores[plurality.group_id]
             overturned = any(
-                dedup_scores[other.group_id] - plurality_score >= 2.0 - 1e-12
+                dedup_scores[other.group_id] >= 2.0 - 1e-12
+                and dedup_scores[other.group_id] - plurality_score >= 3.0 - 1e-12
                 for other in candidates
                 if other.group_id != plurality.group_id
             )

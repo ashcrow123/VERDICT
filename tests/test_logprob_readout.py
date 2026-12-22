@@ -587,3 +587,57 @@ def test_method_default_and_paper_configs_use_verdict_then_majority():
     for relative in BASELINE_CONFIGS:
         experiment = load_experiment(base, root / relative, model, dataset)
         assert experiment.method.final_readout != "logprob_group", relative
+
+
+def test_ablation_configs_stay_aligned_with_main_diverge_topo():
+    root = project_root()
+    base = root / "configs/base.yaml"
+    model = root / "configs/models/gpt41_mini.yaml"
+    dataset = root / "configs/datasets/math500.yaml"
+
+    def get(obj, path):
+        for part in path.split("."):
+            obj = getattr(obj, part)
+        return obj
+
+    shared = (
+        "num_agents", "max_rounds", "rollout_temperature", "locate_temperature",
+        "judge_temperature", "control_reasoning_effort", "control_max_tokens",
+        "judge_reasoning_effort", "judge_max_tokens", "judge_thinking_budget",
+        "max_tie_challenges", "challenge_chain_steps", "final_readout",
+        "grouping.rep_selector", "divergence.locator_max_chars",
+        "judge.stateless_context", "rollout.preserve_majority_anchor",
+    )
+    switches = (
+        "grouping.enabled", "divergence.truncate_downstream", "judge.blind_group_size",
+        "judge.blind_final_answer", "judge.symmetric_swap",
+        "rollout.mask_winner_suffix_and_answer", "rollout.enable_contradiction_rollback",
+    )
+    expected = {
+        "abl_no_grouping.yaml": "grouping.enabled",
+        "abl_no_truncate.yaml": "divergence.truncate_downstream",
+        "abl_no_symmetric.yaml": "judge.symmetric_swap",
+        "abl_expose_group_size.yaml": "judge.blind_group_size",
+        "abl_expose_answer.yaml": "judge.blind_final_answer",
+        "abl_no_mask.yaml": "rollout.mask_winner_suffix_and_answer",
+        "abl_no_rollback.yaml": "rollout.enable_contradiction_rollback",
+    }
+    main = load_experiment(base, root / "configs/methods/diverge_topo.yaml", model, dataset).method
+    assert main.max_rounds == 3
+    assert main.max_tie_challenges == 2
+    assert main.challenge_chain_steps == 5
+    assert main.divergence.locator_max_chars == 10000
+    assert main.judge_thinking_budget is None
+    main_switches = {k: get(main, k) for k in switches}
+    assert all(v is True for v in main_switches.values()), main_switches
+    for relative in PAPER_CONFIGS[1:]:
+        method = load_experiment(base, root / relative, model, dataset).method
+        for key in shared:
+            assert get(method, key) == get(main, key), (relative, key)
+        diffs = [k for k in switches if get(method, k) != main_switches[k]]
+        name = relative.rsplit("/", 1)[-1]
+        if name == "agents_4.yaml":
+            assert diffs == [], (relative, diffs)
+        else:
+            assert diffs == [expected[name]], (relative, diffs)
+            assert get(method, expected[name]) is False, relative
