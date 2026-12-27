@@ -21,4 +21,5 @@ htmlcov/
 !/README.md
 !/README.zh-CN.md
 data/official/
+plots/
 
